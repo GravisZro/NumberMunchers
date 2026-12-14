@@ -176,6 +176,39 @@ assembly routines.
   * entity pixel position = cell top-left; sprite frames: 4 directions ×3
     frames (frames 0..11), frame 12..15 eating/special, small icon frames
     16..18.  Muncher sheet `0x3ee`; troggle sheet `0x3ef+species-1`.
+
+* **Entity/job engine and gameplay (exact state machines)**
+  * Original scheduler jobs are reproduced: job 4 is the muncher controller
+    (`0x944d`, args 2 respawn/`0x95e3`, 3 move-update/`0x94e6`, 4 input/`0x947f`,
+    5 munch-completion/`0x93a9`); jobs 1..3 are troggle controllers (`0x9e8a`,
+    args 1 spawn/`0x8416`, 2 speed/order, 3 update/`0x9f19`, 4 pause/`0xa049`,
+    5 chomp animation/`0x9d41`).
+  * Entity pixel movement `0x871a` uses speeds `0x5ab4=12` / `0x5ab6=10`
+    (12/10 horizontal/vertical) and snaps on arrival; animation tick `0x7f5b`
+    cycles frame around direction bases 2/5/8/11 (walking) and 12 (eating).
+    Eating runs the 7-tick cycle 12,13,14,13,12,13,14 and then restores the
+    idle frame 15 and input-wait job state (`0x9aa1`).
+  * Troggle AI `0x8099`/`0x96b9`: normalus straight, laborus/assistus random
+    ±1 turn, timidus flees within 0x60 px, smarticus chases within 0x60 px
+    and 50% at 0x61..0xc0 px; safe-zone retries random ±1 turn; out-of-bounds
+    moves leave the board and respawn after the difficulty delay.
+  * Collision overlap `0x8277` uses exact cell-distance margins (15 px
+    vertical, 24 px horizontal) and job-state checks; muncher cannot pass
+    through a troggle and the chomp animation ends the muncher after 0x15
+    frames.
+  * Level clear: no positive cells remaining triggers the original 2-tick
+    transition to the next level (`0x9789` equivalent), preserving score and
+    lives while regenerating targets/cells/troggles.
+  * Random range helper `0xa7e:0x844` uses Turbo C LCG
+    `seed = seed*0x015a4e35+1; lo + ((seed>>16)&0x7fff) % (hi-lo)`.
+  * Cell generation `0xf787` and exact operand/relation rules (`0xffd1`,
+    `0xfce3`, `0xfe22`), operator glyph codes 0x02/0x04/0x06/0x08, and
+    species cell effects `0x81de` (laborus regenerate, assistus clear,
+    smarticus restore) are ported.
+  * Wrong-answer and eaten-by-troggle explanations use the original modal
+    box at `(21,87)-(307,115)` with "Press SPACE BAR to continue." at y=108;
+    gameplay pauses until dismissed.
+
 * **Game logic** (ported from `m_0f710.asm`, `m_07e70.asm` and tables):
   * target ranges from config `0x34..0x47`, max multiplier `0x48`, equality ops
     `0x4a..0x4d`, inequality ops `0x4e..0x51`, sequence flags `0x2e..0x33`.

@@ -378,6 +378,13 @@ static int g_saved_cell[3];
 static int g_icon_state;       /* 0x599c: 1..3 for HUD life icon animation */
 static int g_hide_level;       /* 0x59fe */
 static int g_level_clear_pending;
+/* Modal explanation screen (0x10582 / 0x109e3): gameplay pauses until
+   SPACE/ENTER, matching "Press SPACE BAR to continue." */
+static int g_msg_modal;
+static int g_msg_kind;         /* 0 = wrong answer, 1 = eaten by troggle */
+static int g_msg_value;
+static int g_msg_species;
+static int g_msg_excl;
 
 static int cell_x(int c) { return nm_cell_bounds[c][1]; }
 static int cell_y(int c) { return nm_cell_bounds[c][0]; }
@@ -782,10 +789,12 @@ static void troggle_death_anim_9d41(int idx) {
     troggle_enter_cell_9b16(idx, 2);
     mj = job_find(4);
     if (cur >= 0 && cur == g_game.entities[0].cell && mj && mj->arg == 6) {
+        int sp = e->species;
         kill_muncher(0);
-        snprintf(g_game.message, sizeof(g_game.message),
-                 "Oops! You were eaten by a Troggle!");
-        g_game.message_timer = 150;
+        g_msg_modal = 1;
+        g_msg_kind = 1;
+        g_msg_species = sp;
+        g_msg_excl = nm_rand(0, 5);
     } else {
         for (int i = 1; i <= g_troggle_count; i++) {
             if (i == idx) continue;
@@ -1328,7 +1337,11 @@ static void munch_completion_93a9(void) {
         int dead_cell = g_game.entities[0].cell;
         int shown = g_game.munch_result != 0 ? g_game.munch_result : (val < 0 ? -val : val);
         kill_muncher(1);
-        set_wrong_message(shown);
+        g_msg_modal = 1;
+        g_msg_kind = 0;
+        g_msg_value = shown;
+        g_game.message_timer = 0;
+        g_game.message[0] = 0;
         set_icon_state_9a3e(3);
         (void)dead_cell;
     }
@@ -1365,6 +1378,7 @@ static void start_level_jobs(int start_cell) {
     g_icon_state = 2;
     g_hide_level = 0;
     g_level_clear_pending = 0;
+    g_msg_modal = 0;
     g_speed_x = 12;
     g_speed_y = 10;
 
@@ -1577,6 +1591,7 @@ void game_update(int ticks) {
     if (g_game.paused || g_game.quit_confirm) return;
     for (int tick = 0; tick < ticks; tick++) {
         if (g_game.message_timer > 0) g_game.message_timer--;
+        if (g_msg_modal) continue;
         if (g_game.game_over) {
             if (g_game.game_over_timer > 0) g_game.game_over_timer--;
             if (g_game.game_over_timer == 0) {
@@ -1618,6 +1633,11 @@ void game_update(int ticks) {
 }
 
 void game_key(int key) {
+    if (g_msg_modal) {
+        if (key == K_SPACE || key == K_ENTER || key == K_ESC)
+            g_msg_modal = 0;
+        return;
+    }
     if (g_game.quit_confirm) {
         if (key == 'y' || key == 'Y') {
             g_game.quit_confirm = 0;
@@ -1803,7 +1823,43 @@ void game_draw(void) {
         gfx_draw_text(60, 88, "Do you really want to quit?", white, 8);
         gfx_draw_text(100, 104, "Y = yes    N = no", white, 8);
     }
-    if (g_game.message_timer > 0 && g_game.message[0]) {
+    if (g_msg_modal) {
+        /* original modal explanation box: rect (21,87)-(307,115), prompt at y=108 */
+        gfx_fill_rect(21, 87, 307, 115, 0);
+        gfx_rect(21, 87, 307, 115, white);
+        char msg[256];
+        if (g_msg_kind == 1) {
+            const char *spname = "normalus";
+            if (g_msg_species >= 1 && g_msg_species <= 5)
+                spname = nm_species_names[g_msg_species - 1];
+            static const char *excl[5] = {"Yikes", "Oops", "Aargh", "Oh, Oh", "Rats"};
+            int ei = g_msg_excl;
+            if (ei < 0 || ei > 4) ei = 1;
+            const char *ex = excl[ei];
+            snprintf(msg, sizeof(msg), "%s! You were eaten by a Trogglus %s.", ex, spname);
+        } else if (g_msg_kind == 0) {
+            if (g_game.mode == 0)
+                snprintf(msg, sizeof(msg), "%d is not a multiple of %d.", g_msg_value, g_game.target[0]);
+            else if (g_game.mode == 1)
+                snprintf(msg, sizeof(msg), "%d is not a factor of %d.", g_msg_value, g_game.target[1]);
+            else if (g_game.mode == 2)
+                snprintf(msg, sizeof(msg), "\"%d\" is not prime.", g_msg_value);
+            else if (g_game.mode == 3)
+                snprintf(msg, sizeof(msg), "%d is not equal to %d.", g_msg_value, g_game.target[3]);
+            else {
+                const char *rel = g_game.ineq_rel == 0 ? "less than" :
+                                  (g_game.ineq_rel == 1 ? "not equal to" : "greater than");
+                snprintf(msg, sizeof(msg), "The expression is not %s %d.", rel, g_game.target[4]);
+            }
+        } else msg[0] = 0;
+        int mw = (int)strlen(msg) * 8;
+        int mx = (320 - mw) / 2;
+        if (mx < 24) mx = 24;
+        gfx_draw_text(mx, 93, msg, white, 8);
+        const char *prompt = "Press SPACE BAR to continue.";
+        int pw = (int)strlen(prompt) * 8;
+        gfx_draw_text((320 - pw) / 2, 108, prompt, white, 8);
+    } else if (g_game.message_timer > 0 && g_game.message[0]) {
         int mw = (int)strlen(g_game.message) * 8;
         int x = (320 - mw) / 2;
         if (x < 4) x = 4;
