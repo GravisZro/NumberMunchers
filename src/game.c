@@ -1749,6 +1749,25 @@ static void draw_entity_11f26(Entity *e) {
     gfx_blit_pcx_region(pcx, sx, sy, left, top, w, h);
 }
 
+/* Original vertical text output (0x1d79:0xa0(8)) used for the left-edge
+   "Troggle!" and "Time out" banners. */
+static void draw_vertical_text(int x, int y, const char *str, uint8_t color) {
+    for (int i = 0; str[i]; i++) {
+        unsigned char c = (unsigned char)str[i];
+        /* draw glyph rotated 90 degrees clockwise into an 8x8 cell */
+        for (int r = 0; r < 8; r++) {
+            uint8_t bits = nm_font8[c][r];
+            for (int b = 0; b < 8; b++) {
+                if (bits & (0x80 >> b)) {
+                    int dx = x + (7 - r);
+                    int dy = y + i * 8 + b;
+                    gfx_putpixel(dx, dy, color);
+                }
+            }
+        }
+    }
+}
+
 void game_draw(void) {
     const NmPcx *menu = nm_get_pcx(0x1779);
     if (menu) memcpy(g_pal, menu->palette, 768);
@@ -1765,7 +1784,7 @@ void game_draw(void) {
     char rbuf[64];
     rule_text(rbuf, sizeof(rbuf));
     int rw = (int)strlen(rbuf) * 8;
-    gfx_draw_text((320 - rw) / 2, 6, rbuf, white, 8);
+    gfx_draw_text(164 - rw / 2, 6, rbuf, white, 8);
 
     char lbuf[32];
     snprintf(lbuf, sizeof(lbuf), "Level: %d", g_game.level);
@@ -1781,7 +1800,7 @@ void game_draw(void) {
         }
         gfx_rect(x, y, x + 48, y + 30, magenta);
         if (g_game.safe_zone[c]) {
-            if (g_game.safe_zone[c] == 1 && g_game.cell_flags[c] != 0) {
+            if (g_game.safe_zone[c] == 1) {
                 draw_safe_markers(x, y, white);
             } else if (g_game.safe_zone[c] == 3) {
                 draw_safe_markers(x, y, 0);
@@ -1797,8 +1816,12 @@ void game_draw(void) {
         if (idx >= 1 && idx <= MAX_TROGGLES)
             draw_entity_11f26(&g_game.entities[idx]);
     }
-    /* Original clears render-dirty flags (keeping 0x40) after drawing; our
-       immediate renderer keeps flags used by game logic intact. */
+    /* Original 0x1117e clears transient cell flags after each render
+       (0x10/0x08 are only one-frame troggle-arrival flags).  Keeping them
+       would suppress cell text permanently after a troggle leaves; clear them
+       here while keeping 0x40/0x80 used by the game logic. */
+    for (int c = 0; c < NCELLS; c++)
+        g_game.cell_flags[c] &= ~(0x10 | 0x08);
 
     /* Bottom HUD */
     gfx_draw_text(0, 187, "Score: ", white, 8);
@@ -1812,10 +1835,15 @@ void game_draw(void) {
         gfx_draw_btmp_frame(0x3ee, icon_frame, left, 179, left + 32, 199);
     }
 
+    if (g_hide_level) {
+        /* 0x11869: left-edge vertical "Troggle!" banner */
+        gfx_rect(0, 62, 15, 136, white);
+        draw_vertical_text(5, 67, "Troggle!", white);
+    }
     if (g_game.paused) {
-        gfx_fill_rect(0, 62, 136, 78, 0);
-        gfx_rect(0, 62, 136, 78, white);
-        gfx_draw_text(5, 67, "Time out", white, 8);
+        /* 0x11df6: left-edge vertical "Time out" banner */
+        gfx_rect(0, 62, 15, 136, white);
+        draw_vertical_text(5, 67, "Time out", white);
     }
     if (g_game.quit_confirm) {
         gfx_fill_rect(40, 80, 280, 118, 0);
