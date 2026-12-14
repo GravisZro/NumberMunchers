@@ -39,7 +39,13 @@ module reproduces and the exact constants/coordinates used.
     row `r`, leftmost pixel = bit 0 of byte `(c-1)` and the remaining 6 pixels =
     bits 7..2 of byte `c` (`((prev & 1) << 6) | ((cur >> 2) & 0x3f)`).  Verified
     pixel-for-pixel against the original DOS screen (info page mask diff 0).
-  * `MECC5X8.GFT` is embedded (75 glyphs, 8 rows of 75 bytes) for completeness.
+  * `MECC5X8.GFT`: proportional 5x8 font covering ASCII 0x20..0x7a (91
+    glyphs).  Header table at file offset 0x54 holds 257 cumulative bit
+    offsets (per character code 0..255); glyph `c` occupies bits
+    `[table[c], table[c+1])` in each of 8 row planes of 75 bytes starting at
+    0x256.  Width table `nm_font5_width[]` drives proportional advance.
+    Verified against the original content-editor text layout (`0x15961`
+    formats row strings; `0x14af1` selects font handle `0x5ab0` = MECC5X8).
 * **Palette**
   * Screen palettes come from the loaded PCX (`0x0:0x4491` calls in `0x12e80`
     and game setup).
@@ -109,6 +115,23 @@ assembly routines.
   6 numbered options at x=50, y=72+11*i with selected outline.  Option handlers:
   difficulty preset (table `0x1d1a`), content editor, erase Hall of Fame,
   password, joystick toggle, calibrate.
+* **Difficulty screen** (`0x15683`): title box flags `0x48` top=0
+  `Select Difficulty`; `Current Difficulty:` at (5,25) followed by difficulty
+  name at x=157; `Choose a level:` at (5,37); footer box flags `0x04` top=172
+  (`Use Arrows...` / `Escape: Options Menu`); 11 numbered difficulty names at
+  (50,49+11*i), selected item inverted (white box, black text).  Enter applies
+  the 60-byte preset from `0x1d1a` to config and saves `nm.cfg`.
+* **Set Content** (`0x1489c`): title `Set Content`; current difficulty line;
+  column headers `Game` (5,41), `Use ` (96,41), ` Range ` (128,41),
+  `Sequence ` (193,41), `Other` (263,41) in 8x8 font; six rows at
+  y=60+16*r with labels at x=5 and values at x=96/128/193/263 in the
+  proportional MECC5X8 font; footer box flags `0x04` top=172 with
+  `Use Arrows to move, Space Bar to change.` / `Press Enter to accept changes.`
+  / `Escape: Cancel changes`; `F1: Help ` bottom-right at y=190.
+* **Erase Hall of Fame** (`0x157ee`): title `Select Hall of Fame`;
+  `Choose a Hall of Fame to erase:` at (5,41); numbered list of enabled modes
+  plus ` Erase ALL Lists `; Y/N confirmation; deletes one mode block or all
+  blocks in `nm.cfg`.
 * **Name entry**: "You made it into the / Number Munchers Hall of Fame!" plus
   input box; Enter inserts into the mode's Hall of Fame block (count at +0,
   10 entries × 30 bytes at +6, name[26] + uint32 score), saves `nm.cfg`.

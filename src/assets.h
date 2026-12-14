@@ -30,7 +30,7 @@ typedef struct {
 } NmBlob;
 
 #define NM_FONT8_COUNT 256
-#define NM_FONT5_COUNT 75
+#define NM_FONT5_COUNT 91
 #define NM_HELP_PAGES 11
 #define NM_HELP_LINES 17
 #define NM_HELP_COLS 40
@@ -39,6 +39,7 @@ typedef struct {
 
 extern const uint8_t nm_font8[NM_FONT8_COUNT][8];
 extern const uint8_t nm_font5[NM_FONT5_COUNT][8];
+extern const uint8_t nm_font5_width[NM_FONT5_COUNT];
 extern const uint8_t nm_help_pages[NM_HELP_PAGES][NM_HELP_LINES][NM_HELP_COLS];
 extern const uint8_t nm_help_meta[NM_HELP_PAGES][24];
 extern const uint16_t nm_primes[NM_PRIME_COUNT];

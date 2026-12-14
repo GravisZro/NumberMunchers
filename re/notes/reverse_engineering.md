@@ -162,11 +162,18 @@ Difficulty names (DS 0x22fd..): 3rd Grade Easy/Advanced, 4th Grade Easy/Advanced
 
 ## Reconstruction notes (assembly-driven port)
 
-* **Font bit layout**: `MECC8X8.GFT` rows are 8 rows × 256 bytes, but glyphs
-  are 7 pixels wide in an 8-pixel cell with one-bit-offset packing:
-  leftmost pixel = bit 0 of byte `(c-1)`, remaining 6 pixels = bits 7..2 of
-  byte `c`.  This was verified pixel-for-pixel against original DOS screen
-  output (Information page mask diff = 0).
+* **Font bit layout**: both `.GFT` files have an 8-row plane layout and a
+  257-word cumulative bit-offset table at file offset 0x54 (header word
+  `0x48=0x54` points to it; `0x4c=0x256` points to bitmap data).
+  * `MECC8X8.GFT`: 256 glyphs, 8 row planes of 256 bytes; glyph `c` occupies
+    bits `[table[c], table[c+1])` = 8 bits per row, of which the top 7 bits
+    are pixels and bit 0 is spacing.  Equivalent byte extraction: leftmost
+    pixel = bit 0 of byte `(c-1)`, remaining 6 = bits 7..2 of byte `c`.
+    Verified pixel-for-pixel against original DOS screen output (Information
+    page mask diff = 0).
+  * `MECC5X8.GFT`: proportional font for ASCII 0x20..0x7a (91 glyphs), 8 row
+    planes of 75 bytes; glyph width is `table[c+1]-table[c]` bits (3..6).
+    Used by the Set Content table rows (`0x14af1` loads font handle 0x5ab0).
 * **Text boxes (`0xabf5`)**: 12-byte descriptor `{flags, top, fg, bg, style,
   color}`; line height `0xa7e:0x750` = `obj+0x34 + 1` = 9; box height =
   `lineheight*lines + 10`; 5px inner margin; flags `0x40` center lines,

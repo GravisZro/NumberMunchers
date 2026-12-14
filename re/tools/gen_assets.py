@@ -126,18 +126,33 @@ for row in range(8):
         prev = f8[base + ((ch - 1) & 255)]
         bits7 = ((prev & 1) << 6) | ((cur >> 2) & 0x3f)
         font8[ch*8 + row] = (bits7 << 1) & 0xff
-# MECC5X8.GFT: 8 rows of 75 bytes, 5-pixel glyphs stored with the same
-# one-bit-offset bit packing (leftmost pixel = previous byte bit 0, then the
-# top four bits of the current byte).
+# MECC5X8.GFT: proportional 5x8 font covering ASCII 0x20..0x7a (91 glyphs).
+# Header table at file offset 0x54 has 257 cumulative bit offsets (one per
+# character code 0..255); glyph c occupies bits [table[c], table[c+1]) in each
+# of 8 row planes of 75 bytes starting at 0x256.
 f5 = read('original/MECC5X8.GFT')
-font5 = bytearray(75 * 8)
-for row in range(8):
-    base = 0x256 + row * 75
-    for ch in range(75):
-        cur = f5[base + ch]
-        prev = f5[base + ((ch - 1) % 75)]
-        bits5 = ((prev & 1) << 4) | ((cur >> 4) & 0x0f)
-        font5[ch*8 + row] = (bits5 << 3) & 0xff
+vals5 = struct.unpack('<257H', f5[0x54:0x54 + 514])
+FONT5_FIRST = 0x20
+FONT5_COUNT = 0x7a - 0x20 + 1
+font5 = bytearray(FONT5_COUNT * 8)
+font5_width = bytearray(FONT5_COUNT)
+for ch in range(FONT5_COUNT):
+    code = FONT5_FIRST + ch
+    start = vals5[code]
+    end = vals5[code + 1]
+    width = end - start
+    if width < 0 or width > 8:
+        width = 0
+    font5_width[ch] = width
+    for row in range(8):
+        base = 0x256 + row * 75
+        bits = 0
+        for k in range(width):
+            bitpos = start + k
+            b = f5[base + bitpos // 8]
+            bit = (b >> (7 - (bitpos % 8))) & 1
+            bits |= bit << (7 - k)
+        font5[ch*8 + row] = bits
 
 # Help pages: 17 lines x 40 chars, followed by a 24-byte metadata tail.
 help_pages = bytearray(11 * 17 * 40)
@@ -181,7 +196,7 @@ typedef struct {
 } NmBlob;
 
 #define NM_FONT8_COUNT 256
-#define NM_FONT5_COUNT 75
+#define NM_FONT5_COUNT 91
 #define NM_HELP_PAGES 11
 #define NM_HELP_LINES 17
 #define NM_HELP_COLS 40
@@ -190,6 +205,7 @@ typedef struct {
 
 extern const uint8_t nm_font8[NM_FONT8_COUNT][8];
 extern const uint8_t nm_font5[NM_FONT5_COUNT][8];
+extern const uint8_t nm_font5_width[NM_FONT5_COUNT];
 extern const uint8_t nm_help_pages[NM_HELP_PAGES][NM_HELP_LINES][NM_HELP_COLS];
 extern const uint8_t nm_help_meta[NM_HELP_PAGES][24];
 extern const uint16_t nm_primes[NM_PRIME_COUNT];
@@ -225,8 +241,12 @@ for ch in range(256):
 c.append('};')
 c.append('')
 c.append('const uint8_t nm_font5[NM_FONT5_COUNT][8] = {')
-for ch in range(75):
+for ch in range(FONT5_COUNT):
     c.append('  {' + ','.join(str(x) for x in font5[ch*8:(ch+1)*8]) + '},')
+c.append('};')
+c.append('')
+c.append('const uint8_t nm_font5_width[NM_FONT5_COUNT] = {')
+c.append('  ' + ','.join(str(x) for x in font5_width))
 c.append('};')
 c.append('')
 c.append('const uint8_t nm_help_pages[NM_HELP_PAGES][NM_HELP_LINES][NM_HELP_COLS] = {')

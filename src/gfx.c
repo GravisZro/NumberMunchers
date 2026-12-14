@@ -109,19 +109,27 @@ int gfx_text_height(int font) {
 }
 
 int gfx_text_width(const char *s, int font) {
-    int n = 0;
+    int w = 0;
     if (!s) return 0;
-    for (const char *p = s; *p; p++) if (*p != '\n') n++;
-    return n * (font == 5 ? 5 : 8);
+    if (font == 5) {
+        for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+            if (*p == '\n' || *p == '\r') continue;
+            if (*p >= 0x20 && *p <= 0x7a) w += nm_font5_width[*p - 0x20];
+        }
+        return w;
+    }
+    for (const char *p = s; *p; p++) if (*p != '\n' && *p != '\r') w += 8;
+    return w;
 }
 
 void gfx_draw_char(int x, int y, unsigned char c, uint8_t color, int font) {
     if (font == 5) {
-        if (c < 0x30 || c > 0x7a) return;
-        int idx = c - 0x30;
+        if (c < 0x20 || c > 0x7a) return;
+        int idx = c - 0x20;
+        int w = nm_font5_width[idx];
         for (int r = 0; r < 8; r++) {
             uint8_t bits = nm_font5[idx][r];
-            for (int b = 0; b < 5; b++)
+            for (int b = 0; b < w; b++)
                 if (bits & (0x80 >> b)) gfx_putpixel(x + b, y + r, color);
         }
     } else {
@@ -134,14 +142,17 @@ void gfx_draw_char(int x, int y, unsigned char c, uint8_t color, int font) {
 }
 
 void gfx_draw_text(int x, int y, const char *s, uint8_t color, int font) {
-    int cw = (font == 5 ? 5 : 8);
     int cx = x;
     if (!s) return;
     for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
         if (*p == '\n') { y += 8; cx = x; continue; }
         if (*p != '\r') {
             gfx_draw_char(cx, y, *p, color, font);
-            cx += cw;
+            if (font == 5) {
+                if (*p >= 0x20 && *p <= 0x7a) cx += nm_font5_width[*p - 0x20];
+            } else {
+                cx += 8;
+            }
         }
     }
 }

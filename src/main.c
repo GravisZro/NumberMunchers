@@ -94,6 +94,9 @@ static void run_dump(void) {
     g_state = ST_MENU_PLAY_PROMPT;
     ui_enter_info(0, 6, ST_MENU); ui_draw(); dump_ppm("/tmp/opencode/port_info.ppm");
     ui_enter_options(); ui_draw(); dump_ppm("/tmp/opencode/port_options.ppm");
+    ui_enter_option_difficulty(); ui_draw(); dump_ppm("/tmp/opencode/port_optdiff.ppm");
+    ui_enter_option_content(); ui_draw(); dump_ppm("/tmp/opencode/port_optcontent.ppm");
+    ui_enter_option_erase(); ui_draw(); dump_ppm("/tmp/opencode/port_opterase.ppm");
     /* enable only equality/inequality/challenge like original sample cfg */
     cfg_set_byte(0x28 + 0, 0); cfg_set_byte(0x28 + 1, 0);
     cfg_set_byte(0x28 + 2, 0);
