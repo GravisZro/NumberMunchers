@@ -22,7 +22,15 @@ module reproduces and the exact constants/coordinates used.
     `0x1a25:0x36a` (`0x1a5ba`).
   * The VGA driver copies the requested source rectangle (same size as the
     destination rectangle) byte-for-byte from PCX pixel data to mode 13h,
-    clipped to 0..319 x 0..199.  There is no colour key/transparency.
+    clipped to 0..319 x 0..199.  There is no colour key/alpha channel.
+    Mode-13h handler `0x1a25:0x89d` (`0x1aaed`) uses raw `movsb`/`rep movsw`;
+    palette index 0 is copied as an ordinary opaque index.  Entity PCX sheets
+    use index 0 for their background, and the active screen palette maps
+    index 0 to the background colour (dark blue on the board via
+    `0x4491(0,0,0,0x1e)`, black on UI screens).  Therefore sprite backgrounds
+    appear transparent only because they resolve to the same palette entry as
+    the background; sprite blits must not apply the sprite PCX palette or
+    skip index 0.
   * `gfx_draw_pcx_full` sets the DAC from the PCX palette and draws at 0,0.
 * **BTMP sprite frames**
   * Runtime loader `0x15d2:0x5ad` patches each 12-byte BTMP entry's first dword

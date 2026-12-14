@@ -10,6 +10,10 @@ static SDL_Texture *g_tex;
 static uint32_t g_pixels[SCREEN_W * SCREEN_H];
 
 void sdl_present(void) {
+    /* The original framebuffer is 8-bit indexed (mode 13h); all pixels are
+       opaque palette lookups.  Sprites are composited into the indexed
+       framebuffer by the same raw PCX blit as the original, so the SDL
+       presentation must always write opaque alpha (0xff). */
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) {
         uint8_t idx = g_fb[i];
         uint32_t r = g_pal[idx * 3 + 0];

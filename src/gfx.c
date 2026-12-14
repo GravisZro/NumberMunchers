@@ -50,9 +50,15 @@ void gfx_rect(int x1, int y1, int x2, int y2, uint8_t color) {
 void gfx_blit_pcx_region(const NmPcx *pcx, int sx, int sy,
                          int dx, int dy, int w, int h) {
     if (!pcx || w <= 0 || h <= 0) return;
-    /* The original VGA driver (0x1a5ba) performs a direct byte copy of the
-       requested rectangle from the PCX pixel data to the framebuffer, clipped
-       to the screen (0..319, 0..199). */
+    /* The original mode-13h VGA blitter (0x1a25:0x89d / 0x1aaed) performs a
+       direct byte copy of the requested rectangle from the PCX pixel data to
+       the framebuffer, clipped to the screen (0..319, 0..199).  There is no
+       colour key or alpha channel: palette index 0 is copied verbatim as an
+       opaque index.  Sprite sheets store their background as index 0 and the
+       active screen palette maps index 0 to the background colour (dark blue
+       on the game board, black on the information screen), so the background
+       matches without masking.  Do NOT skip/blend index 0 here and do NOT
+       switch to the sprite PCX palette. */
     for (int y = 0; y < h; y++) {
         int syy = sy + y;
         int dyy = dy + y;
