@@ -57,56 +57,63 @@ static void init_targets(void) {
         if (m == 2) continue;
         g_game.target[m] = g_game.low[m] - 1;
     }
-    g_game.prime_high_idx = 0;
-    for (int i = 0; i < NM_PRIME_COUNT; i++)
-        if (nm_primes[i] <= g_game.high[2]) g_game.prime_high_idx = i;
-    g_game.prime_max_idx = -1;
+    /* 0xf8a4: prime indices from configured low/high ranges */
+    int low_idx = -1, high_idx = -1;
     for (int i = 0; i < NM_PRIME_COUNT; i++) {
-        if (nm_primes[i] <= g_game.low[2]) g_game.prime_max_idx = i;
-        else break;
+        int p = (int)nm_primes[i];
+        if (p <= g_game.low[2]) low_idx = i;
+        if (p <= g_game.high[2]) high_idx = i;
+        if (p > g_game.high[2]) break;
     }
+    g_game.prime_high_idx = high_idx < 0 ? 0 : high_idx;
+    g_game.prime_max_idx = low_idx - 1;
     if (g_game.prime_max_idx > g_game.prime_high_idx)
         g_game.prime_max_idx = g_game.prime_high_idx;
+    if (g_game.prime_max_idx < -1) g_game.prime_max_idx = -1;
 }
 
 static int pick_new_target(int cur, int lo, int hi) {
     if (hi <= lo) return lo;
-    int v = cur;
-    for (int tries = 0; tries < 100 && v == cur; tries++)
-        v = nm_rand(lo, hi + 1);
-    if (v == cur) v = (cur + 1 <= hi) ? cur + 1 : lo;
+    int v;
+    do { v = nm_rand(lo, hi + 1); } while (v == cur);
     return v;
 }
 
 static void advance_targets(void) {
-    for (int m = 0; m < 5; m++) {
-        if (m == 2) continue;
+    static const int rows[4] = {0, 1, 3, 4};
+    for (int k = 0; k < 4; k++) {
+        int m = rows[k];
         int lo = g_game.low[m], hi = g_game.high[m];
-        if (g_game.seq_flags[m] == 1) {
+        if (g_game.seq_flags[m]) {
             g_game.target[m]++;
-            if (g_game.target[m] < lo || g_game.target[m] > hi)
+            if (g_game.target[m] > hi || g_game.target[m] < lo)
                 g_game.target[m] = lo;
         } else {
             g_game.target[m] = pick_new_target(g_game.target[m], lo, hi);
         }
     }
-    if (g_game.prime_max_idx < g_game.prime_high_idx) g_game.prime_max_idx++;
-    if (g_game.prime_max_idx < 0) g_game.prime_max_idx = 0;
+    /* primes: advance current prime index, clamping to configured high */
+    g_game.prime_max_idx++;
     if (g_game.prime_max_idx > g_game.prime_high_idx)
         g_game.prime_max_idx = g_game.prime_high_idx;
+    if (g_game.prime_max_idx < 0) g_game.prime_max_idx = 0;
 }
 
 static int make_divisors(int n, int *out) {
     int cnt = 0;
-    if (n <= 0) { out[cnt++] = 1; return cnt; }
     out[cnt++] = n;
-    for (int d = n - 1; d >= 2; d--) if (n % d == 0) out[cnt++] = d;
-    if (n != 1) out[cnt++] = 1;
+    for (int d = n - 1; d > 1; d--)
+        if (n % d == 0) out[cnt++] = d;
+    out[cnt++] = 1;
     return cnt;
 }
 
-static void gen_expr_equal(int T, int opmask, int *a, int *b, int *op) {
-    if (T < 0) T = 0;
+static void swap50(int *a, int *b) {
+    if (nm_rand(0, 2) == 0) { int t = *a; *a = *b; *b = t; }
+}
+
+/* 0xffd1: build operands/op for result T using enabled op mask */
+static void gen_expr_ffd1(int T, int opmask, int *a, int *b, int *op) {
     int enabled[4], n = 0;
     for (int i = 0; i < 4; i++) if (opmask & (1 << i)) enabled[n++] = i;
     if (n == 0) { enabled[0] = 0; n = 1; }
@@ -114,10 +121,11 @@ static void gen_expr_equal(int T, int opmask, int *a, int *b, int *op) {
     int aa = 0, bb = 0;
     switch (*op) {
     case 0: {
-        int lim = T > 9 ? 9 : T;
-        aa = nm_rand(0, lim + 1);
+        int bound = T > 9 ? 9 : T;
+        if (bound < 0) bound = 0;
+        aa = nm_rand(0, bound + 1);
         bb = T - aa;
-        if (nm_rand(0, 2) == 0) { int t = aa; aa = bb; bb = t; }
+        swap50(&aa, &bb);
         break;
     }
     case 1: {
@@ -126,17 +134,19 @@ static void gen_expr_equal(int T, int opmask, int *a, int *b, int *op) {
         break;
     }
     case 2: {
-        int divs[64]; int cnt = make_divisors(T, divs);
+        int divs[64];
+        int cnt = make_divisors(T, divs);
+        if (cnt <= 0) { aa = 0; bb = 0; break; }
         aa = divs[nm_rand(0, cnt)];
         bb = (aa != 0) ? T / aa : 1;
-        if (nm_rand(0, 2) == 0) { int t = aa; aa = bb; bb = t; }
+        swap50(&aa, &bb);
         break;
     }
     default: {
-        int lim = T > 0 ? 100 / T : 9;
+        int lim = (T != 0) ? 100 / T : 9;
         if (lim > 9) lim = 9;
         if (lim < 1) lim = 1;
-        bb = nm_rand(1, lim + 1);
+        bb = nm_rand(0, lim) + 1;
         aa = T * bb;
         break;
     }
@@ -144,180 +154,204 @@ static void gen_expr_equal(int T, int opmask, int *a, int *b, int *op) {
     *a = aa; *b = bb;
 }
 
-static void set_expr_text(int cell) {
-    char opch = "+-*/"[g_game.cell_op[cell] & 3];
+static void format_expr_text(int cell) {
+    static const unsigned char ops[4] = {0x02, 0x04, 0x06, 0x08};
+    int op = g_game.cell_op[cell] & 3;
     snprintf(g_game.cell_text[cell], sizeof(g_game.cell_text[cell]),
-             "%d%c%d", g_game.cell_a[cell], opch, g_game.cell_b[cell]);
+             "%d%c%d", g_game.cell_a[cell], (char)ops[op], g_game.cell_b[cell]);
 }
-static void set_num_text(int cell, int n) {
-    snprintf(g_game.cell_text[cell], sizeof(g_game.cell_text[cell]), "%d", n);
+static void format_num_text(int cell, int value) {
+    if (value < 0) value = -value;
+    snprintf(g_game.cell_text[cell], sizeof(g_game.cell_text[cell]), "%d", value);
 }
-static int delta_choice(void) {
-    static const int d[5] = {1, 2, 3, 4, 10};
-    return d[nm_rand(0, 5)];
+
+/* Tables at DS 0x122e / 0x1238 */
+static const int delta_table[5] = {1, 2, 3, 4, 10};
+
+/* equality decoy value computation (0xfba? .. 0xfc56) */
+static int equality_decoy_value(int T) {
+    int sel;
+    if (T == 1) sel = 1;
+    else sel = nm_rand(0, 2); /* 0 = smaller, 1 = larger */
+    int dT;
+    if (sel == 0) {
+        if (T < 11) {
+            int bound = T > 4 ? 4 : T;
+            int r = nm_rand(0, bound - 1 > 0 ? bound - 1 : 1);
+            dT = T - 1 - r;
+        } else {
+            int delta = delta_table[nm_rand(0, 5)];
+            dT = T - delta;
+        }
+    } else {
+        int delta = delta_table[nm_rand(0, 5)];
+        dT = T + delta;
+    }
+    return dT;
 }
+
+/* 0xfce3 correct inequality result; 0xfe22 wrong result */
 static int gen_ineq_result(int T, int rel, int want_valid) {
     if (want_valid) {
-        int less_ok = (rel == 0), neq_ok = (rel == 1), greater_ok = (rel == 2);
-        if (neq_ok) {
-            if (nm_rand(0, 2) == 0) less_ok = 1; else greater_ok = 1;
-        }
-        if (less_ok) {
+        if (rel == 0) { /* less than -> produce R < T */
             if (T < 11) {
-                int t = T > 4 ? 4 : T;
-                int delta = nm_rand(0, (t > 0 ? t : 1)) + 1;
-                int r = T - delta;
-                if (r < 0) r = 0;
-                return r;
+                int bound = T > 4 ? 4 : T;
+                if (bound < 1) bound = 1;
+                int r = nm_rand(0, bound - 1 > 0 ? bound - 1 : 1);
+                int R = T - 1 - r;
+                if (R < 0) R = 0;
+                return R;
             }
-            int r = T - delta_choice();
-            if (r < 0) r = 0;
-            return r;
-        }
-        if (greater_ok) {
-            if (T < 11) {
-                int t = T > 4 ? 4 : T;
-                if (t < 1) t = 1;
-                int delta = nm_rand(1, t + 1);
-                return T + delta;
+            return T - delta_table[nm_rand(0, 5)];
+        } else if (rel == 1) { /* not equal */
+            int sel = nm_rand(0, 2);
+            if (sel == 0) {
+                if (T < 11) {
+                    int bound = T > 4 ? 4 : T;
+                    if (bound < 1) bound = 1;
+                    int r = nm_rand(0, bound - 1 > 0 ? bound - 1 : 1);
+                    int R = T - 1 - r;
+                    if (R < 0) R = 0;
+                    return R;
+                }
+                return T - delta_table[nm_rand(0, 5)];
+            } else {
+                return T + delta_table[nm_rand(0, 5)];
             }
-            return T + delta_choice();
+        } else { /* greater than */
+            return T + delta_table[nm_rand(0, 5)];
         }
-        return T + 1;
     } else {
-        if (rel == 0) {
-            int r = T + nm_rand(0, 5);
-            if (r == T + 4) r = T + 10;
-            return r;
-        } else if (rel == 1) {
+        if (rel == 0) { /* wrong: R >= T */
+            static const int wrong_delta[6] = {0, 1, 2, 3, 4, 10};
+            return T + wrong_delta[nm_rand(0, 6)];
+        } else if (rel == 1) { /* wrong: R == T */
             return T;
-        } else {
+        } else { /* wrong: R <= T */
             if (T < 11) {
-                int r = T - nm_rand(0, (T > 0 ? T : 0) + 1);
-                if (r < 0) r = 0;
-                return r;
+                int bound = T > 4 ? 4 : T;
+                if (bound < 1) bound = 1;
+                return T - nm_rand(0, bound);
             }
-            int r = T - delta_choice();
-            if (r < 0) r = 0;
-            return r;
+            return T - delta_table[nm_rand(0, 5)];
         }
     }
 }
 
+/* 0x10151: composite number between prime_table[idx] and prime_table[idx+1] */
+static int composite_between_primes(int idx) {
+    int lo = (int)nm_primes[idx] + 1;
+    int hi = (int)nm_primes[idx + 1] - 1;
+    int span = hi - lo + 1;
+    if (span <= 0) return lo;
+    return lo + nm_rand(0, span);
+}
+
+/* 0xff53 prime decoy */
+static int prime_decoy_value(void) {
+    int maxi = g_game.prime_max_idx;
+    if (maxi < 3) {
+        if (maxi < 2) return 1;
+        int r = nm_rand(0, 2);
+        return r == 0 ? 1 : 4;
+    }
+    int idx = nm_rand(0, maxi);
+    if (idx == 0) return 1;
+    return composite_between_primes(idx);
+}
+
+/* 0xf787: generate one cell value, operands and formatted text */
 static void gen_cell(int cell) {
     g_game.cell_value[cell] = 0;
     g_game.cell_result[cell] = 0;
     g_game.cell_op[cell] = 0;
     g_game.cell_a[cell] = g_game.cell_b[cell] = 0;
     g_game.cell_text[cell][0] = 0;
-    int correct = nm_rand(0, 2) == 1;
+    int correct = nm_rand(0, 2) != 0;
     int mode = g_game.mode;
+    int value = 0, result = 0;
     if (mode == 0) {
         int T = g_game.target[0]; if (T < 1) T = 1;
+        int maxm = g_game.max_mult > 0 ? g_game.max_mult : 1;
         if (correct) {
-            int v = T * nm_rand(1, g_game.max_mult + 1);
-            g_game.cell_value[cell] = v;
-            g_game.cell_result[cell] = v;
-            set_num_text(cell, v);
+            int v = T * (nm_rand(0, maxm) + 1);
+            value = v; result = v;
+            format_num_text(cell, v);
         } else {
-            int maxn = T * g_game.max_mult;
-            if (maxn < 2) maxn = 2;
-            int n = nm_rand(1, maxn + 1);
-            int tries = 0;
-            while ((n % T == 0) && tries++ < 1000) n = nm_rand(1, maxn + 1);
-            if (n % T == 0) n = T + 1;
-            g_game.cell_value[cell] = -n;
-            g_game.cell_result[cell] = n;
-            set_num_text(cell, n);
+            int n;
+            int limit = T * maxm;
+            if (limit < 1) limit = 1;
+            do { n = nm_rand(0, limit) + 1; } while (n % T == 0);
+            value = -n; result = n;
+            format_num_text(cell, n);
         }
     } else if (mode == 1) {
         int T = g_game.target[1]; if (T < 1) T = 1;
-        int divs[64]; int cnt = make_divisors(T, divs);
+        int divs[64];
+        int cnt = make_divisors(T, divs);
         if (correct) {
             int v = divs[nm_rand(0, cnt)];
-            g_game.cell_value[cell] = v;
-            g_game.cell_result[cell] = v;
-            set_num_text(cell, v);
+            value = v; result = v;
+            format_num_text(cell, v);
         } else {
             int n = -1;
-            for (int tries = 0; tries < 200; tries++) {
-                if (cnt >= 2) {
-                    int i = nm_rand(0, cnt - 1);
-                    int gap = divs[i] - divs[i + 1] - 1;
-                    if (gap > 0) {
-                        n = divs[i + 1] + 1 + nm_rand(0, gap);
-                        break;
-                    }
+            int lo_idx = 0, hi_val = 0;
+            for (int tries = 0; tries < 1000; tries++) {
+                int i = nm_rand(0, cnt > 1 ? cnt - 1 : 1);
+                int gap = divs[i] - divs[i + 1] - 1;
+                if (gap > 0) {
+                    int r = nm_rand(0, gap);
+                    lo_idx = i; hi_val = r;
+                    n = divs[i] - r - 1;
+                    break;
                 }
-                int cand = nm_rand(1, T + 10);
-                if (T % cand != 0) { n = cand; break; }
             }
-            if (n < 1) n = T + 1;
-            g_game.cell_value[cell] = -n;
-            g_game.cell_result[cell] = n;
-            set_num_text(cell, n);
+            if (n < 0) { n = T + 1; }
+            (void)lo_idx; (void)hi_val;
+            value = -n; result = n;
+            format_num_text(cell, n);
         }
     } else if (mode == 2) {
-        int maxi = g_game.prime_max_idx;
-        if (maxi < 0) maxi = 0;
-        if (maxi >= NM_PRIME_COUNT) maxi = NM_PRIME_COUNT - 1;
         if (correct) {
-            int v = nm_primes[nm_rand(0, maxi + 1)];
-            g_game.cell_value[cell] = v;
-            g_game.cell_result[cell] = v;
-            set_num_text(cell, v);
+            int maxi = g_game.prime_max_idx;
+            if (maxi < 0) maxi = 0;
+            if (maxi >= NM_PRIME_COUNT) maxi = NM_PRIME_COUNT - 1;
+            int v = (int)nm_primes[nm_rand(0, maxi + 1)];
+            value = v; result = v;
+            format_num_text(cell, v);
         } else {
-            int n = -1;
-            if (maxi < 3) {
-                if (maxi < 2) n = 1;
-                else n = (nm_rand(0, 2) == 0) ? 1 : 4;
-            } else {
-                int limit = nm_primes[maxi];
-                for (int tries = 0; tries < 200; tries++) {
-                    int cand = nm_rand(1, limit + 1);
-                    if (!is_prime(cand)) { n = cand; break; }
-                }
-                if (n < 1) n = 1;
-            }
-            g_game.cell_value[cell] = -n;
-            g_game.cell_result[cell] = n;
-            set_num_text(cell, n);
+            int n = prime_decoy_value();
+            value = -n; result = n;
+            format_num_text(cell, n);
         }
     } else if (mode == 3) {
-        int T = g_game.target[3]; if (T < 0) T = 0;
+        int T = g_game.target[3];
+        if (T < 0) T = 0;
         if (correct) {
-            gen_expr_equal(T, g_game.ops_eq, &g_game.cell_a[cell],
-                           &g_game.cell_b[cell], &g_game.cell_op[cell]);
-            g_game.cell_value[cell] = 1;
-            g_game.cell_result[cell] = T;
+            gen_expr_ffd1(T, g_game.ops_eq, &g_game.cell_a[cell],
+                          &g_game.cell_b[cell], &g_game.cell_op[cell]);
+            value = T; result = T;
         } else {
-            int dT = T;
-            if (T == 1) dT = T + delta_choice();
-            else if (nm_rand(0, 2) == 0) {
-                if (T < 11) {
-                    int t = T > 4 ? 4 : T;
-                    int d = nm_rand(0, (t > 0 ? t : 1)) + 1;
-                    dT = T - d; if (dT < 0) dT = 0;
-                } else {
-                    dT = T - delta_choice(); if (dT < 0) dT = 0;
-                }
-            } else dT = T + delta_choice();
-            if (dT == T) dT = T + 1;
-            gen_expr_equal(dT, g_game.ops_eq, &g_game.cell_a[cell],
-                           &g_game.cell_b[cell], &g_game.cell_op[cell]);
-            g_game.cell_value[cell] = -1;
-            g_game.cell_result[cell] = dT;
+            int dT = equality_decoy_value(T);
+            if (dT < 0) dT = 0;
+            gen_expr_ffd1(dT, g_game.ops_eq, &g_game.cell_a[cell],
+                          &g_game.cell_b[cell], &g_game.cell_op[cell]);
+            value = -dT - 1; result = dT;
         }
-        set_expr_text(cell);
+        format_expr_text(cell);
     } else {
-        int T = g_game.target[4]; if (T < 0) T = 0;
+        int T = g_game.target[4];
+        if (T < 0) T = 0;
         int R = gen_ineq_result(T, g_game.ineq_rel, correct);
-        gen_expr_equal(R, g_game.ops_ineq, &g_game.cell_a[cell],
-                       &g_game.cell_b[cell], &g_game.cell_op[cell]);
-        g_game.cell_value[cell] = correct ? 1 : -1;
-        g_game.cell_result[cell] = R;
-        set_expr_text(cell);
+        if (R < 0) R = 0;
+        gen_expr_ffd1(R, g_game.ops_ineq, &g_game.cell_a[cell],
+                      &g_game.cell_b[cell], &g_game.cell_op[cell]);
+        value = correct ? 1 : (-R - 1);
+        result = R;
+        format_expr_text(cell);
     }
+    g_game.cell_value[cell] = value;
+    g_game.cell_result[cell] = result;
 }
 
 /* ---------- entities / original job engine ---------- */
