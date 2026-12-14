@@ -13,6 +13,8 @@ int g_info_start = 0;
 int g_info_count = 0;
 int g_info_page = 0;
 int g_info_return_state = ST_MENU;
+int g_hall_return = ST_MENU;
+int g_name_then_hall = 0;
 int g_opt_sel = 1;
 int g_opt_sub_sel = 0;
 int g_content_row = 0, g_content_col = 0;
@@ -396,6 +398,27 @@ static void draw_options(void) {
     }
 }
 
+static void clean_mode_name(int mode, char *out, int n) {
+    const char *mn = nm_mode_names[mode];
+    int k = 0;
+    for (const char *p = mn; *p && k < n - 1; p++)
+        if (*p != ' ') out[k++] = *p;
+    out[k] = 0;
+}
+
+static void draw_play_again(void) {
+    clear_screen_black();
+    draw_outer_border();
+    char mode[32], buf[96];
+    clean_mode_name(g_game.selected_mode, mode, sizeof(mode));
+    snprintf(buf, sizeof(buf), "Do you want to play %s again?", mode);
+    int w = (int)strlen(buf) * 8;
+    gfx_draw_text((320 - w) / 2, 85, buf, ui_fg(), 8);
+    int sel = g_prompt_return; /* 0=Yes, 1=No */
+    draw_list_item(115, 105, " Yes ", 1, 0, sel == 0);
+    draw_list_item(165, 105, " No ", 2, 0, sel == 1);
+}
+
 static void draw_option_difficulty(void) {
     clear_screen_black();
     draw_text_box(0x48, 0, 3, 0, 3, "Select Difficulty");
@@ -538,9 +561,11 @@ void game_finish_to_ui(void) {
     int count = 0;
     hof_load_mode(g_game.selected_mode, list, &count);
     if (hof_qualifies(list, count, g_game.score)) {
+        g_name_then_hall = 1;
         ui_enter_name_entry();
     } else {
-        ui_enter_menu();
+        g_hall_return = ST_PLAY_AGAIN;
+        ui_enter_hall(g_game.selected_mode, 1);
     }
 }
 
@@ -565,6 +590,7 @@ void ui_draw(void) {
     case ST_OPT_PASSWORD: draw_option_password(); break;
     case ST_GAME: game_draw(); break;
     case ST_NAME_ENTRY: draw_name_entry(); break;
+    case ST_PLAY_AGAIN: draw_play_again(); break;
     }
 }
 
@@ -737,6 +763,7 @@ void ui_key(int key) {
         else if (key == K_DOWN) g_hof_sel = (g_hof_sel + 1) % g_mode_count;
         else if (key == K_ENTER || key == K_SPACE) {
             int mode = g_mode_list[g_hof_sel];
+            g_hall_return = ST_MENU;
             ui_enter_hall(mode, 0);
         } else if (key == K_ESC) {
             ui_enter_menu();
@@ -744,8 +771,13 @@ void ui_key(int key) {
         break;
     case ST_HALL:
         if (key == K_SPACE || key == K_ENTER || key == K_ESC || key) {
-            /* Original returns to main menu after a key press */
-            ui_enter_menu();
+            if (g_hall_return == ST_PLAY_AGAIN) {
+                g_hall_return = ST_MENU;
+                g_prompt_return = 0; /* Yes initially selected (0xc89e pushes 1) */
+                g_state = ST_PLAY_AGAIN;
+            } else {
+                ui_enter_menu();
+            }
         }
         break;
     case ST_INFO:
@@ -765,6 +797,21 @@ void ui_key(int key) {
                     g_state = g_info_return_state;
                 }
             }
+        }
+        break;
+    case ST_PLAY_AGAIN:
+        if (key == K_LEFT || key == K_RIGHT || key == K_UP || key == K_DOWN)
+            g_prompt_return = !g_prompt_return;
+        else if (key == 'y' || key == 'Y') {
+            g_state = ST_GAME;
+            game_start(g_game.selected_mode);
+        } else if (key == 'n' || key == 'N' || key == K_ESC) {
+            ui_enter_menu();
+        } else if (key == K_ENTER || key == K_SPACE) {
+            if (g_prompt_return == 0) {
+                g_state = ST_GAME;
+                game_start(g_game.selected_mode);
+            } else ui_enter_menu();
         }
         break;
     case ST_OPTIONS:
@@ -838,9 +885,21 @@ void ui_key(int key) {
             }
             hof_insert_mode(g_game.selected_mode, g_name_input, g_game.score);
             cfg_save_file();
-            ui_enter_menu();
+            if (g_name_then_hall) {
+                g_name_then_hall = 0;
+                g_hall_return = ST_PLAY_AGAIN;
+                ui_enter_hall(g_game.selected_mode, 1);
+            } else {
+                ui_enter_menu();
+            }
         } else if (key == K_ESC) {
-            ui_enter_menu();
+            if (g_name_then_hall) {
+                g_name_then_hall = 0;
+                g_hall_return = ST_PLAY_AGAIN;
+                ui_enter_hall(g_game.selected_mode, 1);
+            } else {
+                ui_enter_menu();
+            }
         }
         break;
     }

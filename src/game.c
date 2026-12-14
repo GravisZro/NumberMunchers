@@ -769,20 +769,22 @@ void game_update(int ticks) {
                         t->x = cell_x(arrived); t->y = cell_y(arrived);
                     }
                     t->target_cell = -1;
-                    /* Species effects when entering a cell */
+                    /* Species effects when entering a cell (0x81de).
+                       Table 0x64e is zero in the original data, so:
+                       - laborus (2) regenerates the cell (0xf71:0x77)
+                       - assistus (4), normalus (1), timidus (3), smarticus (5)
+                         clear/zero the cell value. */
                     if (arrived >= 0) {
-                        if (t->species == 2 || t->species == 4) {
+                        if (t->species == 2) {
                             if (g_game.cell_value[arrived] != 0) {
-                                if (t->species == 2) {
-                                    /* Worker clears the cell */
-                                    g_game.cell_value[arrived] = 0;
-                                    g_game.cell_text[arrived][0] = 0;
-                                    g_game.cell_flags[arrived] |= 0x80;
-                                } else {
-                                    /* Helper regenerates/changes it */
-                                    gen_cell(arrived);
-                                    g_game.cell_flags[arrived] |= 0x20;
-                                }
+                                gen_cell(arrived);
+                                g_game.cell_flags[arrived] |= 0x20;
+                            }
+                        } else {
+                            if (g_game.cell_value[arrived] != 0) {
+                                g_game.cell_value[arrived] = 0;
+                                g_game.cell_text[arrived][0] = 0;
+                                g_game.cell_flags[arrived] |= 0x80;
                             }
                         }
                     }

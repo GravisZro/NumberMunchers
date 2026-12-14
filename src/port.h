@@ -25,7 +25,8 @@ typedef enum {
     ST_OPT_ERASE,
     ST_OPT_PASSWORD,
     ST_GAME,
-    ST_NAME_ENTRY
+    ST_NAME_ENTRY,
+    ST_PLAY_AGAIN
 } AppState;
 
 /* UI state */
@@ -39,6 +40,8 @@ extern int g_info_start;
 extern int g_info_count;
 extern int g_info_page;
 extern int g_info_return_state;
+extern int g_hall_return;
+extern int g_name_then_hall;
 extern int g_opt_sel;
 extern int g_opt_sub_sel;
 extern int g_content_row, g_content_col;
