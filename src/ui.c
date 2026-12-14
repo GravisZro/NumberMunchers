@@ -1,0 +1,781 @@
+#include "port.h"
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+
+AppState g_state = ST_TITLE;
+int g_menu_sel = 1;
+int g_mode_sel = 0;
+int g_mode_list[6];
+int g_mode_count = 0;
+int g_hof_sel = 0;
+int g_info_start = 0;
+int g_info_count = 0;
+int g_info_page = 0;
+int g_info_return_state = ST_MENU;
+int g_opt_sel = 1;
+int g_opt_sub_sel = 0;
+int g_content_row = 0, g_content_col = 0;
+int g_erase_confirm = 0;
+char g_name_input[32];
+int g_name_len = 0;
+uint8_t g_saved_palette[768];
+int g_running = 1;
+
+/* Information/instruction page return state */
+static int g_prompt_return = ST_MENU;
+static int g_info_cancel = 0;
+
+static const char *main_menu_items[5] = {
+    " Play Number Munchers ", " Hall of Fame ", " Information ", " Options ", " Quit "
+};
+static const char *option_items[6] = {
+    " Set Difficulty Level ", " Set Content ", " Erase Hall of Fame ",
+    " Set Password ", " Turn Joystick ON  ", " Calibrate Joystick "
+};
+
+static int color_std(int idx) {
+    /* Table at DS 0x47a indexed by VGA flag (1 for our VGA reconstruction). */
+    return nm_color_table[1 + idx];
+}
+static uint8_t ui_fg(void) { return 3; } /* white in original VGA palette */
+static uint8_t ui_border(void) { return 2; } /* magenta */
+static uint8_t ui_lines(void) { return 1; } /* cyan */
+
+static void clear_screen_black(void) {
+    gfx_clear(0);
+}
+
+static void draw_outer_border(void) {
+    /* 0x123f0: three nested outline rectangles */
+    uint8_t c = ui_border();
+    for (int i = 0; i <= 2; i++)
+        gfx_rect(i, 7 + i, 319 - i, 188 - i, c);
+}
+
+static void draw_hline(int x1, int x2, int y, uint8_t c) {
+    if (x1 > x2) { int t = x1; x1 = x2; x2 = t; }
+    gfx_fill_rect(x1, y, x2, y, c);
+}
+
+/* Port of 0xa8de: 3D/text-box border lines according to flags.
+   rect fields: ytop, xleft, ybottom, xright (as used by 0xa8de). */
+static void draw_box_lines(int flags, int ytop, int xleft, int ybottom, int xright) {
+    uint8_t c = color_std(0); /* table 0x47a -> cyan (1) */
+    if (flags & 0x04) {
+        draw_hline(xleft - 5, xright + 5, ytop - 5, c);
+        draw_hline(xleft - 3, xright + 3, ytop - 3, c);
+    }
+    if (flags & 0x08) {
+        draw_hline(xleft - 5, xright + 5, ybottom + 5, c);
+        draw_hline(xleft - 3, xright + 3, ybottom + 3, c);
+    }
+    if (flags & 0x10) {
+        /* vertical double lines (not used by main screens) */
+        for (int y = ytop - 5; y <= ybottom + 5; y++) {
+            gfx_putpixel(xleft - 5, y, c);
+            gfx_putpixel(xleft - 3, y, c);
+            gfx_putpixel(xright + 5, y, c);
+            gfx_putpixel(xright + 3, y, c);
+        }
+    }
+    (void)flags;
+}
+
+/* Port of 0xabf5 multi-line text box renderer.
+   flags: 0x40 center lines, 0x80 center vertically, 0x100 no background bar,
+          0x04 double line above, 0x08 double line below, 0x10 left margin 5,
+          0x01/0x02 flags for box geometry.
+   top: top bound / y position depending on flags. */
+static void draw_text_box(int flags, int top, uint8_t fg, uint8_t bg,
+                          uint8_t color, const char *str) {
+    (void)fg; (void)bg;
+    if (!str) return;
+    int lines = 1;
+    for (const char *p = str; *p; p++) if (*p == '\n') lines++;
+    int lineh = 9; /* 0xa7e:0x750 = font cell height + 1 */
+    int height = lineh * lines + 10;
+    int ytop;
+    if (flags & 0x80)
+        ytop = 199 / 2 - height / 2;
+    else {
+        ytop = 199 - height;
+        if (ytop > top) ytop = top;
+    }
+    int xleft = 0, xright = 319;
+    int ybottom = ytop + height;
+    if (!(flags & 0x100)) {
+        /* 0xa7e:0x4b fills solid black (color 0) */
+        gfx_fill_rect(xleft, ytop, xright, ybottom, 0);
+    }
+    /* The original adjusts the box inward by 5 before drawing borders and
+       text. */
+    int bytop = ytop + 5, bybottom = ybottom - 5;
+    int bxleft = xleft + 5, bxright = xright - 5;
+    draw_box_lines(flags, bytop, bxleft, bybottom, bxright);
+    int cy = ytop + 5;
+    int cy_orig = ytop;
+    (void)cy_orig;
+    /* Draw each line */
+    const char *p = str;
+    for (int i = 0; i < lines; i++) {
+        char line[256];
+        int n = 0;
+        while (*p && *p != '\n' && n < (int)sizeof(line) - 1) line[n++] = *p++;
+        line[n] = 0;
+        if (*p == '\n') p++;
+        int w = n * 8;
+        int x;
+        if ((flags & 0x40) && (w > 0) && (319 - 10 > w)) {
+            x = (319 - w) / 2;
+        } else if (flags & 0x10) {
+            x = 5;
+        } else {
+            x = 0;
+        }
+        gfx_draw_text(x, cy + i * lineh, line, color, 8);
+    }
+}
+
+/* Draw numbered list item text and selection outline box (matches 0xd730 and
+   0xdcc3 visual output). Returns width of the item string (excluding prefix). */
+static int draw_list_item(int x, int y, const char *item, int index,
+                          int numbered, int selected) {
+    int prefix_w = 0;
+    if (numbered) {
+        char pfx[8];
+        snprintf(pfx, sizeof(pfx), "%2d.", index);
+        gfx_draw_text(x, y, pfx, ui_fg(), 8);
+        prefix_w = 3 * 8;
+    }
+    int w = (int)strlen(item) * 8;
+    gfx_draw_text(x + prefix_w, y, item, ui_fg(), 8);
+    if (selected) {
+        gfx_rect(x + prefix_w - 2, y - 1,
+                 x + prefix_w + w + 1, y + 8, ui_fg());
+    }
+    return w;
+}
+
+static void build_mode_list(void) {
+    g_mode_count = 0;
+    for (int i = 0; i < 6; i++) {
+        if (cfg_get_byte(0x28 + i)) g_mode_list[g_mode_count++] = i;
+    }
+    if (g_mode_count == 0) {
+        for (int i = 0; i < 6; i++) g_mode_list[g_mode_count++] = i;
+    }
+}
+
+void ui_init(void) {
+    g_state = ST_TITLE;
+    g_menu_sel = 1;
+    g_opt_sel = 1;
+    g_mode_sel = 0;
+    g_hof_sel = 0;
+}
+
+void ui_enter_title(void) {
+    g_state = ST_TITLE;
+}
+
+void ui_enter_menu(void) {
+    g_state = ST_MENU;
+    g_menu_sel = 1;
+}
+
+void ui_enter_mode_select(int initial_mode) {
+    build_mode_list();
+    int sel = 0;
+    for (int i = 0; i < g_mode_count; i++)
+        if (g_mode_list[i] == initial_mode) { sel = i; break; }
+    g_mode_sel = sel;
+    g_state = ST_MODE_SELECT;
+}
+
+void ui_enter_hof_select(void) {
+    build_mode_list();
+    g_hof_sel = 0;
+    g_state = ST_HOF_SELECT;
+}
+
+void ui_enter_hall(int mode, int wait_space) {
+    (void)wait_space;
+    g_hof_sel = mode;
+    g_state = ST_HALL;
+}
+
+void ui_enter_info(int start_page, int count, int return_state) {
+    g_info_start = start_page;
+    g_info_count = count;
+    g_info_page = 0;
+    g_info_return_state = return_state;
+    g_info_cancel = 0;
+    g_state = ST_INFO;
+}
+
+void ui_enter_options(void) {
+    g_opt_sel = 1;
+    g_state = ST_OPTIONS;
+}
+
+void ui_enter_option_difficulty(void) {
+    g_opt_sub_sel = cfg_get_word(0x26);
+    if (g_opt_sub_sel < 0 || g_opt_sub_sel > 10) g_opt_sub_sel = 0;
+    g_state = ST_OPT_DIFFICULTY;
+}
+
+void ui_enter_option_content(void) {
+    g_content_row = 0;
+    g_content_col = 0;
+    g_state = ST_OPT_CONTENT;
+}
+
+void ui_enter_option_erase(void) {
+    g_erase_confirm = 0;
+    g_state = ST_OPT_ERASE;
+}
+
+void ui_enter_option_password(void) {
+    g_state = ST_OPT_PASSWORD;
+}
+
+void ui_enter_name_entry(void) {
+    g_name_input[0] = 0;
+    g_name_len = 0;
+    g_state = ST_NAME_ENTRY;
+}
+
+/* ---- drawing ---- */
+
+static void draw_title(void) {
+    gfx_draw_pcx_full(0x1775);
+    /* "Press a key for Muncher Menu" centered at y=185, black */
+    draw_text_box(0x140, 0x0fff, 0, 0, 0, "Press a key for Muncher Menu");
+}
+
+static void draw_main_menu(void) {
+    gfx_draw_pcx_full(0x1779);
+    /* footer at (10,170) white */
+    gfx_draw_text(10, 170, "Use Arrows to move, then press Enter.", ui_fg(), 8);
+    for (int i = 0; i < 5; i++) {
+        int y = 91 + i * 11;
+        draw_list_item(49, y, main_menu_items[i], i + 1, 1,
+                       (g_menu_sel == i + 1));
+    }
+}
+
+static void draw_prompt_instructions(void) {
+    clear_screen_black();
+    draw_outer_border();
+    gfx_draw_text(60, 85, "Do you want instructions?", ui_fg(), 8);
+    int sel = g_prompt_return; /* reuse as 0=Yes,1=No */
+    draw_list_item(115, 105, " Yes ", 1, 0, sel == 0);
+    draw_list_item(165, 105, " No ", 2, 0, sel == 1);
+}
+
+static void draw_mode_select(void) {
+    clear_screen_black();
+    draw_outer_border();
+    gfx_draw_text(10, 170, "Use Arrows to move, then press Enter.", ui_fg(), 8);
+    /* description block at y=15, white, left aligned */
+    draw_text_box(0x100, 15, 3, 0, 3,
+        "  Which Number Munchers game would\n  you like to play?");
+    for (int i = 0; i < g_mode_count; i++) {
+        int y = 70 + i * 11;
+        draw_list_item(90, y, nm_mode_names[g_mode_list[i]], i + 1, 1,
+                       (g_mode_sel == i));
+    }
+}
+
+static void draw_hof_select(void) {
+    clear_screen_black();
+    draw_outer_border();
+    gfx_draw_text(10, 170, "Use Arrows to move, then press Enter.", ui_fg(), 8);
+    draw_text_box(0x100, 15, 3, 0, 3,
+        "  Which Hall of Fame would\n  you like to see?");
+    for (int i = 0; i < g_mode_count; i++) {
+        int y = 70 + i * 11;
+        draw_list_item(90, y, nm_mode_names[g_mode_list[i]], i + 1, 1,
+                       (g_hof_sel == i));
+    }
+}
+
+static void draw_hall(void) {
+    int mode = g_hof_sel;
+    gfx_draw_pcx_full(0x1773);
+    char title[256];
+    const char *mn = nm_mode_names[mode];
+    /* mode names in hall of fame have no surrounding spaces in original
+       strings (0x16ef..); strip leading/trailing spaces for the header. */
+    char clean[32]; int n = 0;
+    for (const char *p = mn; *p && n < 31; p++)
+        if (*p != ' ') clean[n++] = *p;
+    clean[n] = 0;
+    snprintf(title, sizeof(title), "NUMBER MUNCHERS\n\n\nHall of Fame\n\n%s", clean);
+    draw_text_box(0x140, 30, 0, 3, 0, title);
+
+    HofEntry list[HOF_MAX];
+    int count = 0;
+    hof_load_mode(mode, list, &count);
+    if (count == 0) {
+        draw_text_box(0x140, 97, 0, 3, 0,
+            "\n\nThere are no entries\nin the Hall of Fame.");
+    } else {
+        for (int i = 0; i < count; i++) {
+            int y = 97 + i * 9;
+            char rank[8];
+            snprintf(rank, sizeof(rank), "%d", i + 1);
+            int rw = (int)strlen(rank) * 8;
+            gfx_draw_text(57 - rw, y, rank, 0, 8);
+            gfx_draw_text(57, y, ". ", 0, 8);
+            gfx_draw_text(73, y, list[i].name, 0, 8);
+            char score[32];
+            if (list[i].score >= 1000000u) strcpy(score, "Perfect");
+            else snprintf(score, sizeof(score), "%u", list[i].score);
+            int sw = (int)strlen(score) * 8;
+            gfx_draw_text(319 - 57 - sw, y, score, 0, 8);
+        }
+    }
+    /* footer at y=185 centered */
+    draw_text_box(0x140, 190, 0, 3, 0, " Press Space Bar to continue.");
+}
+
+static void draw_info(void) {
+    clear_screen_black();
+    draw_outer_border();
+    /* 0x10cf:9 fill black interior (3,11)-(316,185) */
+    gfx_fill_rect(3, 11, 316, 185, 0);
+    int page = g_info_start + g_info_page;
+    if (page < 0) page = 0;
+    if (page >= NM_HELP_PAGES) page = NM_HELP_PAGES - 1;
+    for (int i = 0; i < NM_HELP_LINES; i++) {
+        char line[NM_HELP_COLS + 1];
+        memcpy(line, nm_help_pages[page][i], NM_HELP_COLS);
+        line[NM_HELP_COLS] = 0;
+        int y = 15 + i * 10;
+        gfx_draw_text(12, y, line, ui_fg(), 8);
+    }
+    /* Draw sprite metadata entries (entities 0..5 at (y,x) from tail) */
+    for (int i = 0; i < 6; i++) {
+        int y = (int16_t)(nm_help_meta[page][i*4] | (nm_help_meta[page][i*4+1] << 8));
+        int x = (int16_t)(nm_help_meta[page][i*4+2] | (nm_help_meta[page][i*4+3] << 8));
+        if (y < 0 || x < 0) continue;
+        int sheet = 0x3ee + i;
+        int frame = 15; /* original 0x120d2 sets frame 0xf */
+        gfx_draw_btmp_frame(sheet, frame, x + 4, y + 1, x + 44, y + 29);
+    }
+    gfx_draw_text(50, 191, "Press Space Bar to continue.", ui_fg(), 8);
+}
+
+static void draw_options(void) {
+    clear_screen_black();
+    draw_text_box(0x48, 0, 3, 0, 3, "Options");
+    gfx_draw_text(5, 32, "Choose an option:", ui_fg(), 8);
+    draw_text_box(0x04, 172, 3, 0, 3,
+        "Use Arrows to move, then press Enter.\nEscape: Main Menu\n");
+    for (int i = 0; i < 6; i++) {
+        int y = 72 + i * 11;
+        draw_list_item(50, y, option_items[i], i + 1, 1,
+                       (g_opt_sel == i + 1));
+    }
+}
+
+static void draw_option_difficulty(void) {
+    clear_screen_black();
+    draw_text_box(0x48, 0, 3, 0, 3, "Difficulty Level");
+    gfx_draw_text(5, 32, "Choose a difficulty level:", ui_fg(), 8);
+    draw_text_box(0x04, 172, 3, 0, 3,
+        "Use Arrows to move, then press Enter.\nEscape: Options Menu\n");
+    for (int i = 0; i < 11; i++) {
+        int y = 60 + i * 10;
+        draw_list_item(50, y, nm_difficulty_names[i], i + 1, 1,
+                       (g_opt_sub_sel == i));
+    }
+}
+
+static void draw_option_content(void) {
+    clear_screen_black();
+    draw_text_box(0x48, 0, 3, 0, 3, "Set Content");
+    gfx_draw_text(5, 32, "Use Arrows to move, then press Enter.", ui_fg(), 8);
+    draw_text_box(0x04, 172, 3, 0, 3, "Escape: Options Menu\n");
+    /* Content editor derived from original tables; fields match config. */
+    int y = 56;
+    gfx_draw_text(8, y, "Game         Use  Low  High Seq  Other", ui_fg(), 8);
+    for (int r = 0; r < 6; r++) {
+        y = 72 + r * 12;
+        char row[64];
+        int use = cfg_get_byte(0x28 + r);
+        int low = cfg_get_word(0x34 + r * 2);
+        int high = cfg_get_word(0x3e + r * 2);
+        int seq = cfg_get_byte(0x2e + r);
+        int other = 0;
+        if (r == 0) other = cfg_get_word(0x48);
+        else if (r == 3) {
+            for (int k = 0; k < 4; k++) other |= cfg_get_byte(0x4a + k) << k;
+        } else if (r == 4) {
+            for (int k = 0; k < 4; k++) other |= cfg_get_byte(0x4e + k) << k;
+        }
+        if (r == 5)
+            snprintf(row, sizeof(row), "%-12s %3s", nm_mode_names[r], use ? "yes" : "no");
+        else if (r == 2)
+            snprintf(row, sizeof(row), "%-12s %3s %4d %4d %3s %4s",
+                     nm_mode_names[r], use ? "yes" : "no", low, high, "-", "-");
+        else
+            snprintf(row, sizeof(row), "%-12s %3s %4d %4d %3s %4d",
+                     nm_mode_names[r], use ? "yes" : "no", low, high,
+                     seq == 1 ? "ord" : "rnd", other);
+        gfx_draw_text(8, y, row, (r == g_content_row) ? ui_fg() : ui_fg(), 8);
+        if (r == g_content_row) {
+            /* draw field selection outline */
+            int xs[5] = {8 + 13 * 8, 8 + 17 * 8, 8 + 22 * 8, 8 + 27 * 8, 8 + 32 * 8};
+            int ws[5] = {3 * 8, 4 * 8, 4 * 8, 3 * 8, 4 * 8};
+            int c = g_content_col;
+            if (c < 0) c = 0;
+            if (c > 4) c = 4;
+            gfx_rect(xs[c] - 2, y - 1, xs[c] + ws[c] + 1, y + 8, ui_fg());
+        }
+    }
+}
+
+static void draw_option_erase(void) {
+    clear_screen_black();
+    draw_outer_border();
+    gfx_draw_text(80, 70, "Erase Hall of Fame", ui_fg(), 8);
+    gfx_draw_text(60, 100, "Are you sure? (Y/N)", ui_fg(), 8);
+}
+
+static void draw_option_password(void) {
+    clear_screen_black();
+    draw_outer_border();
+    gfx_draw_text(60, 80, "Set Password", ui_fg(), 8);
+    gfx_draw_text(40, 100, "Enter a new password:", ui_fg(), 8);
+    gfx_draw_text(40, 120, "Enter a hint:", ui_fg(), 8);
+    gfx_draw_text(40, 160, "Escape: Options Menu", ui_fg(), 8);
+}
+
+static void draw_name_entry(void) {
+    clear_screen_black();
+    draw_outer_border();
+    gfx_draw_text(72, 40, "You made it into the", ui_fg(), 8);
+    gfx_draw_text(48, 55, "Number Munchers Hall of Fame!", ui_fg(), 8);
+    gfx_draw_text(96, 85, "Type your name, and press Enter.", ui_fg(), 8);
+    gfx_rect(40, 105, 280, 121, ui_fg());
+    gfx_draw_text(48, 109, g_name_input, ui_fg(), 8);
+    /* blinking cursor */
+    gfx_fill_rect(48 + g_name_len * 8, 109, 55 + g_name_len * 8, 116, ui_fg());
+}
+
+void game_finish_to_ui(void) {
+    if (g_state != ST_GAME) return;
+    if (g_game.aborted) { ui_enter_menu(); return; }
+    HofEntry list[HOF_MAX];
+    int count = 0;
+    hof_load_mode(g_game.selected_mode, list, &count);
+    if (hof_qualifies(list, count, g_game.score)) {
+        ui_enter_name_entry();
+    } else {
+        ui_enter_menu();
+    }
+}
+
+void ui_draw(void) {
+    if (g_state != ST_TITLE && g_state != ST_MENU && g_state != ST_HALL &&
+        g_state != ST_GAME) {
+        const NmPcx *menu = nm_get_pcx(0x1779);
+        if (menu) memcpy(g_pal, menu->palette, 768);
+    }
+    switch (g_state) {
+    case ST_TITLE: draw_title(); break;
+    case ST_MENU: draw_main_menu(); break;
+    case ST_MENU_PLAY_PROMPT: draw_prompt_instructions(); break;
+    case ST_MODE_SELECT: draw_mode_select(); break;
+    case ST_HOF_SELECT: draw_hof_select(); break;
+    case ST_HALL: draw_hall(); break;
+    case ST_INFO: draw_info(); break;
+    case ST_OPTIONS: draw_options(); break;
+    case ST_OPT_DIFFICULTY: draw_option_difficulty(); break;
+    case ST_OPT_CONTENT: draw_option_content(); break;
+    case ST_OPT_ERASE: draw_option_erase(); break;
+    case ST_OPT_PASSWORD: draw_option_password(); break;
+    case ST_GAME: game_draw(); break;
+    case ST_NAME_ENTRY: draw_name_entry(); break;
+    }
+}
+
+/* ---- input handling ---- */
+
+static void apply_difficulty_preset(int d) {
+    cfg_set_word(0x26, d);
+    for (int r = 0; r < 6; r++) {
+        const ContentRow *cr = &nm_difficulty[d][r];
+        cfg_set_byte(0x28 + r, cr->use);
+        if (r < 5) {
+            cfg_set_word(0x34 + r * 2, cr->low);
+            cfg_set_word(0x3e + r * 2, cr->high);
+        }
+        if (r < 5) cfg_set_byte(0x2e + r, cr->seq);
+        if (r == 0) cfg_set_word(0x48, cr->other);
+        else if (r == 3 || r == 4) {
+            int base = (r == 3) ? 0x4a : 0x4e;
+            for (int k = 0; k < 4; k++)
+                cfg_set_byte(base + k, (cr->other >> k) & 1);
+        }
+    }
+}
+
+static void update_content_from_keys(int key) {
+    int r = g_content_row;
+    int c = g_content_col;
+    if (r < 0 || r > 5) return;
+    if (key == K_UP) { g_content_row = (r + 5) % 6; return; }
+    if (key == K_DOWN) { g_content_row = (r + 1) % 6; return; }
+    if (key == K_LEFT) { g_content_col = (c + 4) % 5; return; }
+    if (key == K_RIGHT) { g_content_col = (c + 1) % 5; return; }
+    if (key == K_ESC) { g_state = ST_OPTIONS; return; }
+    if (key == K_SPACE || key == K_ENTER) {
+        if (c == 0) {
+            int v = cfg_get_byte(0x28 + r);
+            cfg_set_byte(0x28 + r, !v);
+        } else if (c == 3 && r < 5 && r != 2) {
+            int v = cfg_get_byte(0x2e + r);
+            cfg_set_byte(0x2e + r, (v == 1) ? 2 : 1);
+        } else if (c == 4 && r < 5) {
+            if (r == 0) {
+                int v = cfg_get_word(0x48);
+                v++; if (v > 50) v = 3;
+                cfg_set_word(0x48, v);
+            } else if (r == 3 || r == 4) {
+                int base = (r == 3) ? 0x4a : 0x4e;
+                int mask = 0;
+                for (int k = 0; k < 4; k++) mask |= cfg_get_byte(base + k) << k;
+                mask = (mask + 1) & 15;
+                if (mask == 0) mask = 1;
+                for (int k = 0; k < 4; k++) cfg_set_byte(base + k, (mask >> k) & 1);
+            }
+        }
+    } else if (key == '+' || key == '=') {
+        if (c == 1 && r < 5) {
+            int v = cfg_get_word(0x34 + r * 2); if (v < 199) v++;
+            cfg_set_word(0x34 + r * 2, v);
+        } else if (c == 2 && r < 5) {
+            int v = cfg_get_word(0x3e + r * 2); if (v < 199) v++;
+            cfg_set_word(0x3e + r * 2, v);
+        } else if (c == 4 && r == 0) {
+            int v = cfg_get_word(0x48); if (v < 50) v++;
+            cfg_set_word(0x48, v);
+        }
+    } else if (key == '-' || key == '_') {
+        if (c == 1 && r < 5) {
+            int v = cfg_get_word(0x34 + r * 2); if (v > 0) v--;
+            cfg_set_word(0x34 + r * 2, v);
+        } else if (c == 2 && r < 5) {
+            int v = cfg_get_word(0x3e + r * 2); if (v > 0) v--;
+            cfg_set_word(0x3e + r * 2, v);
+        } else if (c == 4 && r == 0) {
+            int v = cfg_get_word(0x48); if (v > 3) v--;
+            cfg_set_word(0x48, v);
+        }
+    } else if (key >= '1' && key <= '4') {
+        if ((r == 3 || r == 4) && c == 4) {
+            int base = (r == 3) ? 0x4a : 0x4e;
+            int bit = key - '1';
+            int v = cfg_get_byte(base + bit);
+            cfg_set_byte(base + bit, !v);
+            int mask = 0;
+            for (int k = 0; k < 4; k++) mask |= cfg_get_byte(base + k) << k;
+            if (mask == 0) cfg_set_byte(base + bit, 1);
+        }
+    }
+    if (r < 5) {
+        int lo = cfg_get_word(0x34 + r * 2);
+        int hi = cfg_get_word(0x3e + r * 2);
+        if (lo < 0) lo = 0; if (lo > 199) lo = 199;
+        if (hi < 0) hi = 0; if (hi > 199) hi = 199;
+        if (hi < lo) hi = lo;
+        cfg_set_word(0x34 + r * 2, lo);
+        cfg_set_word(0x3e + r * 2, hi);
+    }
+}
+
+void ui_key(int key) {
+    switch (g_state) {
+    case ST_TITLE:
+        g_saved_palette[0] = g_saved_palette[0]; /* keep */
+        ui_enter_menu();
+        break;
+    case ST_MENU:
+        if (key == K_UP) g_menu_sel = (g_menu_sel <= 1) ? 5 : g_menu_sel - 1;
+        else if (key == K_DOWN) g_menu_sel = (g_menu_sel >= 5) ? 1 : g_menu_sel + 1;
+        else if (key == K_ENTER || key == K_SPACE) {
+            switch (g_menu_sel) {
+            case 1:
+                g_prompt_return = 1; /* No selected initially? original starts? */
+                g_state = ST_MENU_PLAY_PROMPT;
+                break;
+            case 2:
+                ui_enter_hof_select();
+                break;
+            case 3:
+                ui_enter_info(0, 6, ST_MENU);
+                break;
+            case 4:
+                ui_enter_options();
+                break;
+            case 5:
+                g_running = 0;
+                break;
+            }
+        } else if (key == K_ESC) {
+            g_running = 0;
+        }
+        break;
+    case ST_MENU_PLAY_PROMPT:
+        if (key == K_LEFT || key == K_RIGHT || key == K_UP || key == K_DOWN) {
+            g_prompt_return = !g_prompt_return;
+        } else if (key == 'y' || key == 'Y') {
+            /* Yes: show instructions pages 6..10 */
+            g_info_return_state = ST_MENU;
+            g_prompt_return = 0;
+            g_info_cancel = 1; /* mark came from prompt */
+            ui_enter_info(6, 5, ST_MENU_PLAY_PROMPT);
+        } else if (key == 'n' || key == 'N') {
+            g_prompt_return = 1;
+            ui_enter_mode_select(cfg_get_word(0x15e) >= 0 ? 0 : 0);
+        } else if (key == K_ENTER || key == K_SPACE) {
+            if (g_prompt_return == 0) {
+                g_info_cancel = 1;
+                ui_enter_info(6, 5, ST_MENU_PLAY_PROMPT);
+            } else {
+                ui_enter_mode_select(0);
+            }
+        } else if (key == K_ESC) {
+            ui_enter_menu();
+        }
+        break;
+    case ST_MODE_SELECT:
+        if (key == K_UP) g_mode_sel = (g_mode_sel + g_mode_count - 1) % g_mode_count;
+        else if (key == K_DOWN) g_mode_sel = (g_mode_sel + 1) % g_mode_count;
+        else if (key == K_ENTER || key == K_SPACE) {
+            if (g_mode_sel >= 0 && g_mode_sel < g_mode_count) {
+                int mode = g_mode_list[g_mode_sel];
+                cfg_set_word(0x15e, mode);
+                g_state = ST_GAME;
+                game_start(mode);
+            }
+        } else if (key == K_ESC) {
+            ui_enter_menu();
+        }
+        break;
+    case ST_HOF_SELECT:
+        if (key == K_UP) g_hof_sel = (g_hof_sel + g_mode_count - 1) % g_mode_count;
+        else if (key == K_DOWN) g_hof_sel = (g_hof_sel + 1) % g_mode_count;
+        else if (key == K_ENTER || key == K_SPACE) {
+            int mode = g_mode_list[g_hof_sel];
+            ui_enter_hall(mode, 0);
+        } else if (key == K_ESC) {
+            ui_enter_menu();
+        }
+        break;
+    case ST_HALL:
+        if (key == K_SPACE || key == K_ENTER || key == K_ESC || key) {
+            /* Original returns to main menu after a key press */
+            ui_enter_menu();
+        }
+        break;
+    case ST_INFO:
+        if (key == K_ESC) {
+            if (g_info_return_state == ST_MENU_PLAY_PROMPT)
+                ui_enter_menu();
+            else
+                g_state = g_info_return_state;
+        } else if (key == K_SPACE || key == K_ENTER) {
+            g_info_page++;
+            if (g_info_page >= g_info_count) {
+                if (g_info_return_state == ST_MENU_PLAY_PROMPT) {
+                    /* completed instructions -> proceed to mode select */
+                    g_prompt_return = 1;
+                    ui_enter_mode_select(0);
+                } else {
+                    g_state = g_info_return_state;
+                }
+            }
+        }
+        break;
+    case ST_OPTIONS:
+        if (key == K_UP) g_opt_sel = (g_opt_sel <= 1) ? 6 : g_opt_sel - 1;
+        else if (key == K_DOWN) g_opt_sel = (g_opt_sel >= 6) ? 1 : g_opt_sel + 1;
+        else if (key == K_ESC) ui_enter_menu();
+        else if (key == K_ENTER || key == K_SPACE) {
+            switch (g_opt_sel) {
+            case 1: ui_enter_option_difficulty(); break;
+            case 2: ui_enter_option_content(); break;
+            case 3: ui_enter_option_erase(); break;
+            case 4: ui_enter_option_password(); break;
+            case 5: {
+                /* Toggle joystick flag at cfg 0x52 */
+                int v = cfg_get_byte(0x52);
+                cfg_set_byte(0x52, v ^ 1);
+                break;
+            }
+            case 6:
+                break;
+            }
+        }
+        break;
+    case ST_OPT_DIFFICULTY:
+        if (key == K_UP) g_opt_sub_sel = (g_opt_sub_sel + 10) % 11;
+        else if (key == K_DOWN) g_opt_sub_sel = (g_opt_sub_sel + 1) % 11;
+        else if (key == K_ENTER || key == K_SPACE) {
+            apply_difficulty_preset(g_opt_sub_sel);
+            cfg_save_file();
+            ui_enter_options();
+        } else if (key == K_ESC) ui_enter_options();
+        break;
+    case ST_OPT_CONTENT:
+        update_content_from_keys(key);
+        break;
+    case ST_OPT_ERASE:
+        if (key == K_ESC) ui_enter_options();
+        else if (key == 'y' || key == 'Y') {
+            hof_clear_all();
+            cfg_save_file();
+            ui_enter_options();
+        } else if (key == 'n' || key == 'N') {
+            ui_enter_options();
+        }
+        break;
+    case ST_OPT_PASSWORD:
+        if (key == K_ESC) ui_enter_options();
+        break;
+    case ST_GAME:
+        game_key(key);
+        break;
+    case ST_NAME_ENTRY:
+        if (key == K_BACKSPACE) {
+            if (g_name_len > 0) g_name_input[--g_name_len] = 0;
+        } else if (key == K_ENTER) {
+            if (g_name_len == 0) {
+                strcpy(g_name_input, "The Unknown Muncher");
+                g_name_len = (int)strlen(g_name_input);
+            }
+            hof_insert_mode(g_game.selected_mode, g_name_input, g_game.score);
+            cfg_save_file();
+            ui_enter_menu();
+        } else if (key == K_ESC) {
+            ui_enter_menu();
+        }
+        break;
+    }
+}
+
+void ui_text_input(const char *s) {
+    if (g_state != ST_NAME_ENTRY) return;
+    for (const char *p = s; *p && g_name_len < 25; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c >= 32 && c < 127) {
+            g_name_input[g_name_len++] = (char)c;
+            g_name_input[g_name_len] = 0;
+        }
+    }
+}

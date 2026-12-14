@@ -1,2 +1,4 @@
 build/
-nm_hof.txt
+nm.cfg
+__pycache__/
+*.pyc

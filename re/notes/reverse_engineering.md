@@ -159,3 +159,35 @@ Difficulty names (DS 0x22fd..): 3rd Grade Easy/Advanced, 4th Grade Easy/Advanced
   troggles with the species behaviors described above.
 - Assets: help pages and 6x11 bitmap font generated into `src/assets.h` by
   `re/tools/gen_assets.py`.
+
+## Reconstruction notes (assembly-driven port)
+
+* **Font bit layout**: `MECC8X8.GFT` rows are 8 rows × 256 bytes, but glyphs
+  are 7 pixels wide in an 8-pixel cell with one-bit-offset packing:
+  leftmost pixel = bit 0 of byte `(c-1)`, remaining 6 pixels = bits 7..2 of
+  byte `c`.  This was verified pixel-for-pixel against original DOS screen
+  output (Information page mask diff = 0).
+* **Text boxes (`0xabf5`)**: 12-byte descriptor `{flags, top, fg, bg, style,
+  color}`; line height `0xa7e:0x750` = `obj+0x34 + 1` = 9; box height =
+  `lineheight*lines + 10`; 5px inner margin; flags `0x40` center lines,
+  `0x80` center vertically, `0x100` no black background bar, `0x04`/`0x08`
+  cyan double lines above/below, `0x10` left margin 5.  Style `0x20` is the
+  bold/highlight attribute used by UI text.
+* **Screens** (see `re/notes/port_modules.md` for full coordinates):
+  * title `0x1289d` uses PCX `0x1775` and footer at y=185;
+  * main menu `0xe7e3` uses PCX `0x1779`, numbered entries at (49,91+11*i);
+  * info/instructions `0x1223a` uses DATA pages 0..5 (arg 0) and 6..10 (arg 1);
+  * mode select `0x12b6d` and HOF select `0x12bad` use 3 magenta border rects,
+    description text at top=15 and numbered list at (90,70+11*i);
+  * Hall of Fame `0x12478` uses PCX `0x1773`, black-on-white text box, entries
+    at y=97+9*i;
+  * options `0xedf1` title box flags `0x48`, cyan double lines at y=17/19 and
+    footer box flags `0x04` (lines at 162/164, text 167/176), list at
+    (50,72+11*i);
+  * game screen `0x115b6` sets DAC entry 0 to dark blue `(0,0,121)`, draws
+    white lines y=2/16 x=92..234, board border `(18,24)-(310,178)`, cells at
+    `0x138c`, HUD rule header y=6, `Level: N` (0,6), `Score:` (0,187), score box
+    `(50,184)-(114,196)`, lives icons at x=148+44*i y=179..199.
+* **HOF config layout**: 6 blocks of `0x132` bytes at config offset `0x160`:
+  `uint16 count` at +0, then 10 entries of 30 bytes (`name[26]`, `uint32 score`
+  at +26).  Scores below 50 never qualify.

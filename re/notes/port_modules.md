@@ -1,0 +1,161 @@
+# Assembly-to-C port map (reconstruction)
+
+The playable SDL2 reconstruction in `src/` is driven directly by the disassembly
+in `re/disasm/modules/` and by the original MECC resources compiled into C
+arrays (`src/assets.c`).  This note records which original routines each C
+module reproduces and the exact constants/coordinates used.
+
+## 1. Graphics primitives and resources (`src/gfx.c`, `src/assets.c`)
+
+* **Resource data**
+  * `re/tools/gen_assets.py` decodes every `NMCGA.RES` `PCXF` record (indexed
+    PCX pixels + 768-byte palette) and every `BTMP` record into C arrays.
+  * `NM.RES` `DATA` pages 0..10, `CONF` default config, the 46-prime table
+    (`DATA` id 2), `GSND`, `PSND`, `ADLI` (5 sounds) and `SCPT` (5 scripts) are
+    embedded as C arrays too.
+  * `original/NM.CFG` is embedded as `nm_conf_saved`; the game uses `nm.cfg` in
+    the working directory for load/save like the original (`0xbc9:...` config
+    routines), falling back to the embedded `CONF` default.
+* **PCX image blit**
+  * Original loader/wrapper: `0x15d2:0x5ad` (resource load), `0x1218:0xd00`
+    (`0x12e80`, full image draw), `0x138b:0x381` (`0x13c31`) and VGA driver
+    `0x1a25:0x36a` (`0x1a5ba`).
+  * The VGA driver copies the requested source rectangle (same size as the
+    destination rectangle) byte-for-byte from PCX pixel data to mode 13h,
+    clipped to 0..319 x 0..199.  There is no colour key/transparency.
+  * `gfx_draw_pcx_full` sets the DAC from the PCX palette and draws at 0,0.
+* **BTMP sprite frames**
+  * Runtime loader `0x15d2:0x5ad` patches each 12-byte BTMP entry's first dword
+    (image resource id) into a far pointer to the loaded PCX (`0x16341`).
+  * Entry fields: `+4 = source Y`, `+6 = source X` (confirmed at `0x11f26`
+    and `0x1a5ba`).
+  * Entity frame draw `0x11f26`: destination rectangle
+    `(entity_x+4, entity_y+1)-(entity_x+44, entity_y+29)` (41x29), clipped to
+    board area `(20,26)-(308,176)`.
+  * Muncher sheet id `0x3ee`, troggle sheets `0x3ef..0x3f3` (species 1..5).
+* **Fonts**
+  * `MECC8X8.GFT`: 8 rows of 256 bytes.  Glyphs are 7 pixels wide in an 8-pixel
+    cell, stored with BGI `.GFT` one-bit-offset bit packing: for character `c`,
+    row `r`, leftmost pixel = bit 0 of byte `(c-1)` and the remaining 6 pixels =
+    bits 7..2 of byte `c` (`((prev & 1) << 6) | ((cur >> 2) & 0x3f)`).  Verified
+    pixel-for-pixel against the original DOS screen (info page mask diff 0).
+  * `MECC5X8.GFT` is embedded (75 glyphs, 8 rows of 75 bytes) for completeness.
+* **Palette**
+  * Screen palettes come from the loaded PCX (`0x0:0x4491` calls in `0x12e80`
+    and game setup).
+  * Game screen `0x115b6` calls `0x0:0x4491(0,0,0,0x1e)` to set DAC entry 0 to
+    dark blue (0,0,121 when expanded to 8-bit), then clears to colour 0.
+    Other palette entries remain from the main-menu/title palette (index 1 cyan,
+    2 magenta, 3 white, 104 green, etc.).
+* **Rectangles and lines**
+  * `0xa7e:0x4b` (`0xa82b`) = `setfillstyle(SOLID_FILL, 0)` + `bar` (black
+    filled rectangle).
+  * `0xa7e:0xbe` (`0xa89e`) = outline rectangle (4 `line` calls via `0x37fd`).
+  * `0xa8de` = double horizontal/vertical border lines controlled by text-box
+    flags (cyan from table `0x47a`).
+  * `0xa7e:0x415` (`0xabf5`) = multi-line text-box renderer: counts newlines,
+    line height = `0xa7e:0x750` = `obj+0x34 + 1` = 9, box height =
+    `lineheight*lines + 10`, vertical placement/clamping, optional black bar,
+    border lines, 5px inner margin, per-line centering (`0x40`) or left margin
+    (`0x10`), 8px cell advance.
+
+## 2. UI screens (`src/ui.c`)
+
+All coordinates, strings, colours and flags were taken from the corresponding
+assembly routines.
+
+* **Title screen** (`0x1289d`): PCX `0x1775`; text box flags `0x140`, top bound
+  `0x0fff` -> centered text `Press a key for Muncher Menu` at y=185 in black
+  (index 0).  Any key enters the main menu.
+* **Main menu** (`0xe7e3`, widget `0xe00b`, list draw `0xd730` / `0xdcc3`):
+  PCX `0x1779`; footer `Use Arrows to move, then press Enter.` at (10,170) white;
+  list items `" Play Number Munchers "`, `" Hall of Fame "`, `" Information "`,
+  `" Options "`, `" Quit "` at x=49, y=91+11*i, numbered with `%2d.` prefix
+  (` 1.` etc.) because widget flags `0x80`.  Selected item gets a 1px white
+  outline rectangle around the item text (x+prefix-2, y-1)-(x+prefix+width+1,y+8).
+* **Play prompt** (`0x12a6a`, yes/no widget `0x12f6f`): clear to black, 3 nested
+  magenta border rectangles (`0x123f0`: `(i,7+i)-(319-i,188-i)`), text
+  `Do you want instructions?` at (60,85) white; `" Yes "` at (115,105) and
+  `" No "` at (165,105); initial selection is No.  Y/Enter on Yes opens
+  instructions pages 6..10 (arg 1 to `0x1223a`), completed instructions proceed
+  to mode select, ESC returns to main menu.
+* **Information/instructions** (`0x1223a`): black background, 3 magenta border
+  rectangles, black interior fill `(3,11)-(316,185)` (or top 24 for arg 0),
+  17 lines drawn at x=12, y=15+10*i from `NM.RES DATA` page blocks (11 pages,
+  17x40 chars, 24-byte metadata tail).  Page 0..5 = Information (arg 0, 6
+  pages); pages 6..10 = Instructions/Characters (arg 1, 5 pages).  Sprite
+  metadata pairs `(y,x)` for entities 0..5 draw muncher/troggle frame 15 via
+  `0x120d2` at `(x+4,y+1)-(x+44,y+29)` clipped to board.  Footer
+  `Press Space Bar to continue.` at (50,191) white; Space/Enter next page,
+  ESC exits.
+* **Mode select** (`0x12b6d`): black background, magenta border, description
+  `"  Which Number Munchers game would\n  you like to play?"` drawn with
+  text-box flags `0x100`, top=15, white; footer at (10,170); list of modes
+  enabled by config `0x28..0x2d` at x=90, y=70+11*i, numbered, selected item
+  outlined; selecting sets `0x6042`/`0x15e` and starts game.
+* **Hall of Fame select** (`0x12bad`): same layout with
+  `"  Which Hall of Fame would\n  you like to see?"`.
+* **Hall of Fame display** (`0x12478`): PCX `0x1773`; text box flags `0x140`,
+  top=30, foreground 0 black, background 3 white: title
+  `"NUMBER MUNCHERS\n\n\nHall of Fame\n\n<mode>"` centered starting y=35,
+  line spacing 9.  Empty list draws `"\n\nThere are no entries\nin the Hall of
+  Fame."` with top=97.  Entries at y=97+9*i: rank right-aligned to x=57,
+  `". "` from x=57, name from x=73, score right-aligned to x=262 (`Perfect`
+  for 1,000,000).  Footer centered at y=185 (` Press Space Bar to continue.`).
+* **Options menu** (`0xedf1`): title text box flags `0x48`, top=0 -> title
+  `Options` centered at y=5; cyan double lines at y=17,19; `Choose an option:`
+  at (5,32) white; footer text box flags `0x04`, top=172 -> cyan double lines at
+  y=162,164 and two lines at y=167,176 (`Use Arrows...` / `Escape: Main Menu`);
+  6 numbered options at x=50, y=72+11*i with selected outline.  Option handlers:
+  difficulty preset (table `0x1d1a`), content editor, erase Hall of Fame,
+  password, joystick toggle, calibrate.
+* **Name entry**: "You made it into the / Number Munchers Hall of Fame!" plus
+  input box; Enter inserts into the mode's Hall of Fame block (count at +0,
+  10 entries × 30 bytes at +6, name[26] + uint32 score), saves `nm.cfg`.
+
+## 3. Game screen (`src/game.c`)
+
+* **Screen setup** (`0x115b6`):
+  * palette entry 0 = dark blue, clear to colour 0.
+  * two white horizontal lines `(92,2)-(234,2)` and `(92,16)-(234,16)`.
+  * board outer border rectangle `(18,24)-(310,178)` in colour 2 (magenta).
+  * all 30 cells get flag `0x20` (`0x1158f`).
+* **HUD**
+  * Rule header centered at y=6, white: `Multiples of N`, `Factors of N`,
+    `Prime Numbers`, `Equals N`, `Less Than N` / `Not Equal to N` /
+    `Greater Than N` (`0x1194f`).
+  * `Level: N` at (0,6) white (`0x11d5b`).
+  * `Score: ` at (0,187) white, outline box `(50,184)-(114,196)` white, score
+    decimal at (56,187) white (`0x11b31`, `0x11af6`).
+  * Lives icons: small muncher frames (sheet `0x3ee` entry 17 = source
+    16,140) drawn 33x21 at `(148+44*i,179)-(180+44*i,199)` for up to 3 lives
+    (`0x11c96`).
+  * Pause draws `Time out` at (5,67) with white box; ESC quit confirmation
+    `Do you really want to quit?` with Y/N.
+* **Cells** (`0x11080`, `0x1117e`):
+  * positions from table `0x138c` (30 pairs `{y,x}`: x=20+48*col,
+    y=26+30*row).
+  * cell border outline `(x,y)-(x+48,y+30)` magenta when flag bit `0x20` set.
+  * text centered horizontally in 48px cell, y=cell_y+12, 8x8 font, white
+    (`0x482` table -> 3); omitted when value 0 or flags `0x50`.
+  * safe zone markers `0x11080`: corner brackets at `(x+1,y+1)`,
+    `(x+47,y+1)`, `(x+1,y+29)`, `(x+47,y+29)`, 8px arms.
+* **Entities**
+  * muncher entity 0, troggles entities 1..3, 22-byte struct at `0x59a0`.
+  * entity pixel position = cell top-left; sprite frames: 4 directions ×3
+    frames (frames 0..11), frame 12..15 eating/special, small icon frames
+    16..18.  Muncher sheet `0x3ee`; troggle sheet `0x3ef+species-1`.
+* **Game logic** (ported from `m_0f710.asm`, `m_07e70.asm` and tables):
+  * target ranges from config `0x34..0x47`, max multiplier `0x48`, equality ops
+    `0x4a..0x4d`, inequality ops `0x4e..0x51`, sequence flags `0x2e..0x33`.
+  * cell generation for Multiples/Factors/Primes/Equality/Inequality with
+    original operand/divisor/prime rules; board regenerated until >=2 correct.
+  * safe zone count table `0x6b4`, troggle count `0x58e`, speed `0x5a6`,
+    species weights `0x5be`, score table `0x654` (5..70 then 75), extra life at
+    1000 and every 10000 points, max score 1,000,000.
+  * troggle species: 1 normalus straight, 2 laborus random + cell clear,
+    3 timidus flees within 3 cells, 4 assistus random + cell refresh,
+    5 smarticus chases within 3 cells / random mid-range; safe zones block
+    troggles; contact kills muncher; lives <0 -> game over -> Hall of Fame
+    name entry if qualified (score >= 50).
+  * controls: arrows / IJKM / A,Z; Space munch; Enter pause; Esc quit prompt.

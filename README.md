@@ -1,9 +1,33 @@
-# Number Munchers (SDL2 reimplementation)
+# Number Munchers (MECC, 1990) – assembly-driven C/SDL2 reconstruction
 
-A simple C/SDL2 reimplementation of MECC's 1990 DOS game *Number Munchers*,
-based on reverse engineering of the original files in `original/`.
+A 1:1 reconstruction of MECC's 1990 DOS *Number Munchers* built from the
+original executable and resource files in `original/`.
 
-## Build
+## Approach
+
+* `original/NM.EXE` was unpacked (LZEXE 0.91) and disassembled; the per-module
+  listing lives in `re/disasm/modules/`.
+* All reverse-engineering notes are in `re/notes/`.
+* Original PCX/BTMP graphics, `MECC8X8`/`MECC5X8` fonts, help pages, default
+  config, prime table and sound/script data are decoded by
+  `re/tools/gen_assets.py` into C arrays in `src/assets.c`/`src/assets.h`.
+  Nothing is loaded from the original resource files at runtime.
+* The game is implemented in C using SDL2 only for windowing, input and
+  presenting a 320x200 indexed framebuffer; all drawing, palettes, layout,
+  animation frames, strings and tables come from the disassembly.
+
+## Modules
+
+* `src/gfx.c` – indexed framebuffer, PCX/BTMP blits, original bitmap font
+  rendering, rectangle/line primitives, palettes.
+* `src/data.c` – original difficulty/troggle/scoring/board tables, MECC config
+  layout, Hall of Fame storage.
+* `src/ui.c` – title, main menu, prompts, Information/Instructions pages,
+  mode/Hall of Fame select, Hall of Fame, Options screens, name entry.
+* `src/game.c` – game board/HUD/entity rendering and gameplay logic.
+* `src/main.c` – SDL2 front-end, 60 Hz fixed-step loop, key mapping.
+
+## Build & run
 
 ```sh
 cmake -S . -B build
@@ -11,20 +35,11 @@ cmake --build build -j
 ./build/nm
 ```
 
-Requires SDL2 development packages and a C11 compiler.
+Controls: arrows / I J K M / A Z move, Space munches, Enter pauses, Esc asks
+to quit.  Options can change difficulty, edit content ranges, erase Hall of
+Fame, set password and toggle joystick.  `nm.cfg` in the working directory is
+loaded/saved in the original MECC configuration format; if absent the embedded
+`CONF` defaults are used.
 
-## Controls
-
-- Arrows, `I/J/K/M`, or `A/Z` (up/down) to move the Muncher
-- `Space` to munch
-- `Enter` to pause / resume
-- `Esc` to quit a game or go back in menus
-- In the Options > Set Content screen: arrows select a field, `Space`/`Enter`
-  changes it, `+/-` adjusts numeric fields, keys `1..4` toggle operations.
-
-## Reverse engineering artifacts
-
-- `re/NM_UNP.EXE` – unpacked original executable (LZEXE 0.91)
-- `re/disasm/` – full and per-module NASM/ndisasm disassembly
-- `re/tools/` – resource extraction and asset generation scripts
-- `re/notes/reverse_engineering.md` – format, tables and game-logic notes
+Debug helpers: `./build/nm --dump` writes PPM screenshots to `/tmp/opencode`,
+`./build/nm --selftest` runs headless gameplay/HOF smoke tests.
