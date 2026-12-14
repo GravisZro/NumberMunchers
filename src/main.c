@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "port.h"
+#include "sound.h"
 
 static SDL_Window *g_win;
 static SDL_Renderer *g_ren;
@@ -59,6 +60,7 @@ static void dump_ppm(const char *fn) {
 
 
 static void run_selftest(void) {
+    sound_init();
     cfg_set_defaults();
     game_init_rng();
     ui_init();
@@ -84,6 +86,7 @@ static void run_selftest(void) {
     hof_load_mode(0, list, &cnt);
     printf("hof insert pos=%d count=%d name=%s score=%u\n",
            pos, cnt, list[0].name, list[0].score);
+    if (!sound_selftest()) { printf("selftest failed: sound decode\n"); exit(1); }
     /* Config difficulty preset test */
     cfg_set_defaults();
     printf("selftest ok\n");
@@ -114,6 +117,7 @@ static void run_dump(void) {
 }
 
 int main(int argc, char **argv) {
+    sound_init();
     cfg_set_defaults();
     cfg_load_file();
     game_init_rng();
@@ -131,6 +135,9 @@ int main(int argc, char **argv) {
     if (SDL_Init(SDL_INIT_VIDEO) != 0) {
         fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
         return 1;
+    }
+    if (!sound_open_audio()) {
+        fprintf(stderr, "Audio unavailable (continuing silently): %s\n", SDL_GetError());
     }
     int scale = 2;
     g_win = SDL_CreateWindow("Number Munchers (1990 MECC reconstruction)",
@@ -157,6 +164,13 @@ int main(int argc, char **argv) {
                 g_running = 0;
             } else if (ev.type == SDL_KEYDOWN) {
                 if (ev.key.repeat) continue;
+                if (ev.key.keysym.mod & KMOD_ALT) {
+                    /* Original resident shortcuts: Alt+S sound, Alt+M music,
+                       Alt+P AdLib/PC-speaker device toggle. */
+                    if (ev.key.keysym.sym == SDLK_s) { sound_event(0x3e8); continue; }
+                    if (ev.key.keysym.sym == SDLK_m) { sound_event(0x3e9); continue; }
+                    if (ev.key.keysym.sym == SDLK_p) { sound_toggle_speaker(); continue; }
+                }
                 int key = map_key(ev.key.keysym.sym);
                 if (key) ui_key(key);
             } else if (ev.type == SDL_TEXTINPUT && g_state == ST_NAME_ENTRY) {
@@ -186,6 +200,7 @@ int main(int argc, char **argv) {
 
     SDL_StopTextInput();
     cfg_save_file();
+    sound_close_audio();
     SDL_DestroyTexture(g_tex);
     SDL_DestroyRenderer(g_ren);
     SDL_DestroyWindow(g_win);

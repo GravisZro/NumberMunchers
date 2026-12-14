@@ -25,6 +25,9 @@ original executable and resource files in `original/`.
 * `src/ui.c` – title, main menu, prompts, Information/Instructions pages,
   mode/Hall of Fame select, Hall of Fame, Options screens, name entry.
 * `src/game.c` – game board/HUD/entity rendering and gameplay logic.
+* `src/sound.c`, `src/opl_emu.cpp` – recovered MECC GSND/PSND/ADLI sequencer,
+  continuous YM3812/OPL playback (vendored BSD-3-Clause `ymfm` in
+  `third_party/ymfm`) and PC-speaker synthesis.
 * `src/main.c` – SDL2 front-end, 60 Hz fixed-step loop, key mapping.
 
 ## Build & run
@@ -36,10 +39,11 @@ cmake --build build -j
 ```
 
 Controls: arrows / I J K M / A Z move, Space munches, Enter pauses, Esc asks
-to quit.  Options can change difficulty, edit content ranges, erase Hall of
-Fame, set password and toggle joystick.  `nm.cfg` in the working directory is
-loaded/saved in the original MECC configuration format; if absent the embedded
-`CONF` defaults are used.
+to quit.  Alt+S toggles sound effects, Alt+M toggles music and Alt+P switches
+between AdLib (YM3812) and PC-speaker effects.  Options can change difficulty,
+edit content ranges, erase Hall of Fame, set password and toggle joystick.
+`nm.cfg` in the working directory is loaded/saved in the original MECC
+configuration format; if absent the embedded `CONF` defaults are used.
 
 Debug helpers: `./build/nm --dump` writes PPM screenshots to `/tmp/opencode`,
 `./build/nm --selftest` runs headless gameplay/HOF smoke tests.

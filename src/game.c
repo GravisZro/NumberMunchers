@@ -1,4 +1,5 @@
 #include "port.h"
+#include "sound.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -546,6 +547,7 @@ static int board_clear_check_a183(void) {
     if (!g_game.game_over && !g_level_clear_pending) {
         g_level_clear_pending = 1;
         g_game.level_clear_timer = 2;
+        sound_event(15); /* 0xa1c4: ordinary board completion cue */
     }
     return 0;
 }
@@ -687,6 +689,7 @@ static void troggle_spawn_init_8416(int idx) {
     Job *j = job_find(idx);
     if (j) { j->arg = 2; j->event_mask = 2; j->reload = 90; j->count = 90; }
     g_hide_level = 1;
+    sound_event(3); /* 0x9c60: warned Troggle begins edge entry */
     set_event(5, 1);
     /* schedule 90-tick level-label restore job id5 (handler3) */
     job_add(5, 3, 0, 2, 90, 90, 0);
@@ -766,6 +769,7 @@ static void troggle_caught_8db6(int idx) {
             if (oj && oj->arg == 6) g_game.entities[i].frame = -1;
         }
     }
+    sound_event(9); /* 0x8edb: warning/retreat actor installed */
     troggle_reorder(idx);
 }
 
@@ -791,6 +795,7 @@ static void troggle_death_anim_9d41(int idx) {
     if (cur >= 0 && cur == g_game.entities[0].cell && mj && mj->arg == 6) {
         int sp = e->species;
         kill_muncher(0);
+        sound_event(10); /* 0x9dd4: player-bite terminal removes Muncher */
         g_msg_modal = 1;
         g_msg_kind = 1;
         g_msg_species = sp;
@@ -800,7 +805,10 @@ static void troggle_death_anim_9d41(int idx) {
             if (i == idx) continue;
             if (g_game.entities[i].cell == cur) {
                 Job *oj = job_find(i);
-                if (oj && oj->arg == 6) troggle_leave_92dd(i);
+                if (oj && oj->arg == 6) {
+                    troggle_leave_92dd(i);
+                    sound_event(11); /* 0x9e58: cannibal victim retires */
+                }
             }
         }
     }
@@ -862,6 +870,7 @@ static void troggle_update_9f19(int idx) {
             species_cell_effect_81de(idx);
             if (!board_clear_check_a183()) return;
             troggle_leave_92dd(idx);
+            sound_event(11); /* 0x9f93/0x9fde: safe displacement */
             return;
         }
     }
@@ -870,6 +879,7 @@ static void troggle_update_9f19(int idx) {
             species_cell_effect_81de(idx);
             if (!board_clear_check_a183()) return;
             troggle_leave_92dd(idx);
+            sound_event(11); /* 0x9f93/0x9fde: safe displacement */
             return;
         }
     }
@@ -1179,6 +1189,8 @@ static void muncher_munch_8a31(void) {
         muncher_idle_9aa1();
         return;
     }
+    if (g_game.cell_value[c] > 0) sound_event(7); /* 0x8a69 correct chew */
+    else sound_event(8);                           /* 0x8a76 wrong chew */
     g_game.munch_value = g_game.cell_value[c];
     g_game.munch_result = g_game.cell_result[c];
     g_game.munch_cell = c;
@@ -1315,6 +1327,7 @@ static void muncher_spawn_95e3(void) {
         mj->reload = 1;
         mj->count = 1;
     }
+    sound_event(12); /* 0x96ae: muncher respawn/collision job begins */
 }
 
 /* 0x93a9: munch animation completion tick */

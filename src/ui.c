@@ -1,4 +1,5 @@
 #include "port.h"
+#include "sound.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -220,6 +221,8 @@ void ui_enter_info(int start_page, int count, int return_state) {
     g_info_return_state = return_state;
     g_info_cancel = 0;
     g_state = ST_INFO;
+    /* 0x12338: first two pages of the pre-game Information/instructions group. */
+    if (start_page == 6 && count == 5) sound_event(13);
 }
 
 void ui_enter_options(void) {
@@ -788,6 +791,7 @@ void ui_key(int key) {
                 g_state = g_info_return_state;
         } else if (key == K_SPACE || key == K_ENTER) {
             g_info_page++;
+            if (g_info_start == 6 && g_info_page == 1) sound_event(14);
             if (g_info_page >= g_info_count) {
                 if (g_info_return_state == ST_MENU_PLAY_PROMPT) {
                     /* completed instructions -> proceed to mode select */

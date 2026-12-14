@@ -1,0 +1,31 @@
+#ifndef NM_SOUND_H
+#define NM_SOUND_H
+#include <stdint.h>
+
+/* Reconstructed MECC resident sound driver (0x10d20 / 0x6260) and the
+   MECC GSND/PSND/ADLI bytecode sequencer.  All music/sound data comes from
+   the embedded original NM.RES arrays in assets.c. */
+
+/* Runtime option state (original DS:586a, DS:61b8, CS:3ae). */
+extern int g_sound_enabled;     /* effects on/off, Alt+S */
+extern int g_music_enabled;     /* music on/off, Alt+M */
+extern int g_speaker_effects;   /* 0 = AdLib/OPL, 1 = PC speaker, Alt+P */
+extern int g_sound_driver_ok;   /* detected sound device */
+
+void sound_init(void);
+int  sound_open_audio(void);
+void sound_close_audio(void);
+
+/* Original 0x10d2b dispatcher with common event arguments:
+   0x3e8 Alt+S, 0x3e9 Alt+M, 0x90 music-class demo score, other -> effect. */
+void sound_event(int id);
+/* Direct wrapper 0x10d20: stop all driver channels (GSND stream 0). */
+void sound_stop_all(void);
+/* Alt+P device switch (original 0xd214 branch semantics). */
+void sound_toggle_speaker(void);
+
+/* Headless checks used by --selftest: decode streams 0..16 and verify the
+   recovered event/write schedules. */
+int sound_selftest(void);
+
+#endif

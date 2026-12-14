@@ -223,3 +223,59 @@ assembly routines.
     troggles; contact kills muncher; lives <0 -> game over -> Hall of Fame
     name entry if qualified (score >= 50).
   * controls: arrows / IJKM / A,Z; Space munch; Enter pause; Esc quit prompt.
+
+## 4. Sound and music (`src/sound.c`, `src/opl_emu.cpp`, `third_party/ymfm`)
+
+* **Embedded original resources**
+  * `NM.RES` `GSND`, `PSND` and the five `ADLI` banks stay compiled into
+    `src/assets.c`; `src/sound.c` decodes them directly with the recovered
+    MECC sequencer instead of loading files at runtime.
+  * `NM.RES` stream tables are 256 little-endian word offsets; each stream
+    starts with a channel byte (`0..8` OPL channel, `9` conductor) and a
+    priority byte, followed by the bytecode stream at `+2`.
+  * The sequencer uses PIT divisor `0x0555`, one driver tick per 12 timer
+    interrupts, and the original 12-entry F-number table, 128-word PC-speaker
+    frequency table (`0x06d4`, preserving the original `0x61 = 1009` entry),
+    loop/jump/subroutine opcodes, gate timing, and the 43 Number Munchers
+    11-byte OPL patches.
+* **Resident wrapper and device state** (`0x10d20`, `0x10d2b`)
+  * `DS:586a` is the effects flag (Alt+S), `DS:61b8` the music flag (Alt+M),
+    and `CS:3ae` the active device (`0` = PC speaker, nonzero = AdLib/OPL;
+    Alt+P).  `GSND 0` retires all nine channels and preserves the runtime
+    `BD` depth bits; the `0x10d2b` wrapper gates effects on `0x586a`, gates
+    music-class events (`bit 0x80`) on music enabled + non-speaker device,
+    and adds `3` to scene-bank events while `DS:138a` is set.
+  * Alt+S submits descending stream 1 when muting / ascending stream 2 when
+    enabling (bypassing the new flag).  Alt+M stops all channels, waits the
+    original 50 ms, submits stream 1 (or stream 2 on enabling).  Alt+P follows
+    the original asymmetric branch: switching to speaker with music enabled
+    stops all channels; switching back only restarts demo music in state 2.
+* **Continuous YM3812 playback**
+  * `src/opl_emu.cpp` wraps the vendored BSD-3-Clause `ymfm` YM3812 core
+    clocked at 3,579,545 Hz (~49,715 Hz native rate).
+  * `src/sound.c` runs one continuously clocked chip: channel 0 receives
+    replaceable gameplay effects while the conductor stream 16 (`GSND 16`,
+    8 tracks on channels 1..8, 7,680 ticks = 105,431 ms) loops if started by
+    the attract/demo path.  Register write timestamps are preserved, and the
+    audio callback resamples to the opened SDL device rate only when the
+    device rejects the native rate.
+  * PC-speaker mode synthesizes the original PIT channel-2 integer divisor
+    square wave (`0x1234DD / frequency`, frequencies `<=18 Hz` silent, ±9000
+    amplitude) from the decoded speaker write timeline.
+* **Triggered original streams**
+  * 3: Troggle spawn/warning banner begins (`0x9c60`).
+  * 7/8: correct/wrong munch chew starts (`0x8a69`/`0x8a76`).
+  * 9: Troggle warning/retreat/caught actor installed (`0x8edb`).
+  * 10: player-bite terminal removes Muncher (`0x9dd4`).
+  * 11: Troggle retires from safe zone or as cannibal victim
+    (`0x9e58`, `0x9f93`, `0x9fde`; timeout-square displacement branch
+    `0x99fc` belongs to the still-unported periodic timeout-square job).
+  * 12: Muncher respawn/collision job begins (`0x96ae`).
+  * 13/14: first two pages of the pre-game Information group (`0x12338`,
+    `0x1234b`).
+  * 15: ordinary board completion (`0xa1c4`).
+  * 0x90/16: demo/attract conductor music; 0xA6/38: post-wipe cartoon score
+    (the attract/demo and cartoon scene systems themselves are not yet
+    ported, so these are decoded and available but not triggered).
+  * Streams 4/5 (periodic Time Out square activate/expire) are decoded but
+    await the original timeout-square job port.
