@@ -1573,6 +1573,8 @@ void game_init_rng(void) {
 }
 
 void game_start(int mode) {
+    /* Normal board setup stops the resident stream (0x89c2 / GSND 0). */
+    sound_stop_all();
     memset(&g_game, 0, sizeof(g_game));
     g_game.selected_mode = mode;
     g_game.mode = (mode == 5) ? 0 : mode;

@@ -186,6 +186,7 @@ void ui_init(void) {
 
 void ui_enter_title(void) {
     g_state = ST_TITLE;
+    sound_event(0x90); /* resume original intro/attract score on title */
 }
 
 void ui_enter_menu(void) {

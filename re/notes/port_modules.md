@@ -274,8 +274,10 @@ assembly routines.
   * 13/14: first two pages of the pre-game Information group (`0x12338`,
     `0x1234b`).
   * 15: ordinary board completion (`0xa1c4`).
-  * 0x90/16: demo/attract conductor music; 0xA6/38: post-wipe cartoon score
-    (the attract/demo and cartoon scene systems themselves are not yet
-    ported, so these are decoded and available but not triggered).
+  * 0x90/16: title/attract conductor music.  It starts with the title screen
+    at program start (and resumes when returning to title or re-enabling
+    music/AdLib outside a game), and `game_start` retires it with GSND 0 like
+    normal board setup.  0xA6/38 post-wipe cartoon score is decoded but awaits
+    the cartoon scene system.
   * Streams 4/5 (periodic Time Out square activate/expire) are decoded but
     await the original timeout-square job port.

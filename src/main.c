@@ -136,7 +136,10 @@ int main(int argc, char **argv) {
         fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
         return 1;
     }
-    if (!sound_open_audio()) {
+    if (sound_open_audio()) {
+        /* Original attract score GSND 16 (event 0x90) begins at startup. */
+        sound_event(0x90);
+    } else {
         fprintf(stderr, "Audio unavailable (continuing silently): %s\n", SDL_GetError());
     }
     int scale = 2;
@@ -168,8 +171,17 @@ int main(int argc, char **argv) {
                     /* Original resident shortcuts: Alt+S sound, Alt+M music,
                        Alt+P AdLib/PC-speaker device toggle. */
                     if (ev.key.keysym.sym == SDLK_s) { sound_event(0x3e8); continue; }
-                    if (ev.key.keysym.sym == SDLK_m) { sound_event(0x3e9); continue; }
-                    if (ev.key.keysym.sym == SDLK_p) { sound_toggle_speaker(); continue; }
+                    if (ev.key.keysym.sym == SDLK_m) {
+                        sound_event(0x3e9);
+                        if (g_music_enabled && g_state != ST_GAME) sound_event(0x90);
+                        continue;
+                    }
+                    if (ev.key.keysym.sym == SDLK_p) {
+                        sound_toggle_speaker();
+                        if (!g_speaker_effects && g_music_enabled && g_state != ST_GAME)
+                            sound_event(0x90);
+                        continue;
+                    }
                 }
                 int key = map_key(ev.key.keysym.sym);
                 if (key) ui_key(key);
