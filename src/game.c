@@ -2,6 +2,8 @@
 #include "sound.h"
 #include "scene.h"
 #include "mathfuncs.h"
+#include "game_internal.h"
+#include "troggle.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,24 +32,10 @@ int nm_rand(int lo, int hi) {
 /* ---------- entities / original job engine ---------- */
 
 #define NJOBS 16
-typedef struct {
-    int active;
-    int id;
-    int handler;
-    int arg;
-    int event_mask;
-    int reload;
-    int count;
-    int extra;
-} Job;
-
 static Job g_jobs[NJOBS];
 static int g_event_flag[8];
 static int g_input_queue[16];
 static int g_q_head, g_q_tail, g_q_count;
-static int g_troggle_order[3];
-static int g_troggle_count;
-static int g_saved_cell[3];
 static int g_icon_state;       /* 0x599c: 1..3 for HUD life icon animation */
 static int g_hide_level;       /* 0x59fe */
 static int g_level_clear_pending;
@@ -123,8 +111,6 @@ static int cell_col(int c) { return c % 6; }
 static int dir_dr(int d) { return d == 0 ? -1 : (d == 2 ? 1 : 0); }
 static int dir_dc(int d) { return d == 1 ? 1 : (d == 3 ? -1 : 0); }
 
-static void kill_muncher(int wrong);
-static void troggle_next_move_904d(int idx);
 static int pick_inner_cell(void);
 static void muncher_move_8bba(int dir);
 static void muncher_munch_8a31(void);
@@ -151,12 +137,12 @@ static void detect_cpu_speed(void) {
     else { g_speed_x = 12; g_speed_y = 10; }
 }
 
-static Job *job_find(int id) {
+Job *job_find(int id) {
     for (int i = 0; i < NJOBS; i++)
         if (g_jobs[i].active && g_jobs[i].id == id) return &g_jobs[i];
     return NULL;
 }
-static Job *job_add(int id, int handler, int arg, int mask, int reload, int count, int extra) {
+Job *job_add(int id, int handler, int arg, int mask, int reload, int count, int extra) {
     Job *e = job_find(id);
     if (e) { e->handler = handler; e->arg = arg; e->event_mask = mask;
              e->reload = reload; e->count = count; e->extra = extra; return e; }
@@ -180,6 +166,14 @@ static void job_remove(int id) {
     if (e) e->active = 0;
 }
 static void jobs_reset(void) { memset(g_jobs, 0, sizeof(g_jobs)); }
+void game_set_hide_level(int v) { g_hide_level = v; }
+void game_set_eaten_modal(int species, int excl) {
+    g_msg_modal = 1;
+    g_msg_kind = 1;
+    g_msg_species = species;
+    g_msg_excl = excl;
+    g_msg_factor_ready = 0;
+}
 
 static void input_clear(void) { g_q_head = g_q_tail = g_q_count = 0; }
 static void input_push(int key) {
@@ -202,12 +196,12 @@ static int input_pop(void) {
     return k;
 }
 
-static void set_event(int idx, int val) {
+void set_event(int idx, int val) {
     if (idx >= 0 && idx < 8) g_event_flag[idx] = val;
 }
 
 /* 0xa15d: mark cell dirty */
-static void mark_cell_a15d(int cell) {
+void mark_cell_a15d(int cell) {
     if (cell < 0 || cell >= NCELLS) return;
     if (!(g_game.cell_flags[cell] & 0x80))
         g_game.cell_flags[cell] |= 0x20;
@@ -215,7 +209,7 @@ static void mark_cell_a15d(int cell) {
 }
 
 /* 0x7f5b exact entity animation tick */
-static void anim_tick_7f5b(int idx) {
+void anim_tick_7f5b(int idx) {
     Entity *e = &g_game.entities[idx];
     e->anim_counter++;
     int c = e->anim_counter;
@@ -227,7 +221,7 @@ static void anim_tick_7f5b(int idx) {
 }
 
 /* 0x871a exact pixel movement tick; returns 1 on cell arrival */
-static int move_entity_871a(int idx) {
+int move_entity_871a(int idx) {
     Entity *e = &g_game.entities[idx];
     int arrived = 0;
     switch (e->dir_mode) {
@@ -265,29 +259,17 @@ static int move_entity_871a(int idx) {
 }
 
 /* 0x893c: read current job's extra dword */
-static int current_job_extra(int id) {
+int current_job_extra(int id) {
     Job *j = job_find(id);
     return j ? j->extra : 0;
 }
-static void set_job_extra(int id, int v) {
+void set_job_extra(int id, int v) {
     Job *j = job_find(id);
     if (j) j->extra = v;
 }
 
-/* 0x9893: move troggle id to end of draw order */
-static void troggle_reorder(int id) {
-    if (g_troggle_count <= 1) return;
-    int pos = -1;
-    for (int i = 0; i < g_troggle_count; i++)
-        if (g_troggle_order[i] == id) { pos = i; break; }
-    if (pos < 0 || pos >= g_troggle_count - 1) return;
-    for (int i = pos; i < g_troggle_count - 1; i++)
-        g_troggle_order[i] = g_troggle_order[i + 1];
-    g_troggle_order[g_troggle_count - 1] = id;
-}
-
 /* 0xa183: return 1 if any positive cell remains; schedule level clear if none */
-static int board_clear_check_a183(void) {
+int board_clear_check_a183(void) {
     for (int i = 0; i < NCELLS; i++)
         if (g_game.cell_value[i] > 0) return 1;
     if (g_attract_active) {
@@ -303,476 +285,6 @@ static int board_clear_check_a183(void) {
         sound_event(15); /* 0xa1c4: ordinary board completion cue */
     }
     return 0;
-}
-
-/* 0x81de: species cell effect on troggle entry/exit */
-static void species_cell_effect_81de(int idx) {
-    Entity *e = &g_game.entities[idx];
-    int c = e->cell;
-    if (c < 0 || c >= NCELLS) return;
-    int sp = e->species;
-    int saved = (idx >= 1 && idx <= 3) ? g_saved_cell[idx - 1] : 0;
-    switch (sp) {
-    case 2: /* laborus (0x8252): regenerate cell */
-        gen_cell(c);
-        g_game.cell_flags[c] |= 0x20;
-        break;
-    case 4: /* assistus (0x822b): clear cell value */
-        g_game.cell_value[c] = 0;
-        break;
-    case 5: /* smarticus (0x825e): restore saved value */
-        g_game.cell_value[c] = saved;
-        break;
-    default: /* normalus (1), timidus (3) (0x8238) */
-        if (saved == 0) {
-            g_game.cell_value[c] = 0;
-        } else {
-            gen_cell(c);
-            g_game.cell_flags[c] |= 0x20;
-        }
-        break;
-    }
-    mark_cell_a15d(c);
-}
-
-/* 0x96b9: direction toward muncher and Manhattan distance */
-static void dir_to_muncher_96b9(int idx, int *out_dir, int *out_dist) {
-    Entity *e = &g_game.entities[idx];
-    int mc = g_game.entities[0].cell;
-    if (mc < 0 || g_game.safe_zone[mc] == 1) {
-        /* 0x96b9 writes the 0x5a0 sentinel into the distance out-parameter
-           (bp-4) and 0 into the direction out-parameter (bp-8). */
-        *out_dir = 0;
-        *out_dist = 0x5a0;
-        return;
-    }
-    int dx = e->x - g_game.entities[0].x;
-    int dy = e->y - g_game.entities[0].y;
-    int dir;
-    if (dx > 0) { dir = 3; }
-    else { dir = 1; dx = -dx; }
-    int dy_abs;
-    int dir_y;
-    if (dy > 0) { dir_y = 0; dy_abs = dy; }
-    else { dir_y = 2; dy_abs = -dy; }
-    if (dx < dy_abs) dir = dir_y;
-    *out_dir = dir;
-    *out_dist = dx + dy_abs;
-}
-
-/* 0x8099: troggle AI direction selection (modifies e->dir_mode) */
-static void troggle_ai_8099(int idx) {
-    Entity *e = &g_game.entities[idx];
-    int dir = e->dir_mode;
-    int sp = e->species;
-    int toward = dir, dist = 0;
-    switch (sp) {
-    case 1: /* normalus: straight */
-        break;
-    case 2: /* laborus */
-    case 4: { /* assistus */
-        int r = nm_rand(0, 10);
-        if (r == 0) dir--;
-        else if (r == 1) dir++;
-        break;
-    }
-    case 3: { /* timidus */
-        dir_to_muncher_96b9(idx, &toward, &dist);
-        if (dist > 0x60) {
-            int r = nm_rand(0, 10);
-            if (r < 2) dir++;
-            else if (r < 4) dir--;
-            else if (r < 6) dir += 2;
-        } else {
-            dir = toward - 2;
-        }
-        break;
-    }
-    case 5: { /* smarticus */
-        dir_to_muncher_96b9(idx, &toward, &dist);
-        if (dist <= 0x60) dir = toward;
-        else if (dist <= 0xc0) {
-            if (nm_rand(0, 2) == 0) dir = toward;
-        }
-        break;
-    }
-    default:
-        break;
-    }
-    if (dir >= 4) dir -= 4;
-    if (dir < 0) dir += 4;
-    e->dir_mode = dir;
-}
-
-/* Separate implementation preserving species */
-static void troggle_spawn_init_8416(int idx) {
-    Entity *e = &g_game.entities[idx];
-    int species = e->species;
-    memset(e, 0, sizeof(*e));
-    e->species = species;
-    e->active = 1;
-    int dir = nm_rand(0, 4);
-    e->dir_mode = dir;
-    int sc = 0, sr = 0, tc = 0, tr = 0;
-    if (dir == 0) {
-        sc = tc = nm_rand(0, 6);
-        sr = 5; tr = 4;
-        e->frame = 0;
-        e->target_cell = 24 + tc;
-    } else if (dir == 1) {
-        sr = tr = nm_rand(0, 5);
-        sc = -1; tc = 0;
-        e->frame = 3;
-        e->target_cell = tr * 6;
-    } else if (dir == 2) {
-        sc = tc = nm_rand(0, 6);
-        sr = -1; tr = 0;
-        e->frame = 6;
-        e->target_cell = tc;
-    } else {
-        sr = tr = nm_rand(0, 5);
-        sc = 6; tc = 5;
-        e->frame = 9;
-        e->target_cell = tr * 6 + 5;
-    }
-    e->anim_counter = 0;
-    e->cell = -1;
-    e->x = sc * 48 + 20;
-    e->y = sr * 30 + 26;
-    e->tx = tc * 48 + 20;
-    e->ty = tr * 30 + 26;
-    Job *j = job_find(idx);
-    if (j) { j->arg = 2; j->event_mask = 2; j->reload = 90; j->count = 90; }
-    g_hide_level = 1;
-    sound_event(3); /* 0x9c60: warned Troggle begins edge entry */
-    set_event(5, 1);
-    /* schedule 90-tick level-label restore job id5 (handler3) */
-    job_add(5, 3, 0, 2, 90, 90, 0);
-}
-
-/* 0x9b16: troggle arrived in a cell */
-static void troggle_enter_cell_9b16(int idx, int dir) {
-    Entity *e = &g_game.entities[idx];
-    int c = e->cell;
-    if (c < 0 || c >= NCELLS) return;
-    if (idx >= 1 && idx <= 3) g_saved_cell[idx - 1] = g_game.cell_value[c];
-    g_game.cell_flags[c] |= 0x58;
-    Job *j = job_find(idx);
-    if (j) {
-        j->arg = 4;
-        j->event_mask = 2;
-        j->extra = nm_rand(0, 90) + 30;
-        j->reload = 1;
-        j->count = 1;
-    }
-    static const int frames[4] = {1, 4, 15, 10};
-    if (dir < 0 || dir > 3) dir = 0;
-    e->frame = frames[dir];
-    mark_cell_a15d(c);
-}
-
-/* 0x92dd: troggle leaves / despawns from board */
-static void troggle_leave_92dd(int idx) {
-    Entity *e = &g_game.entities[idx];
-    if (e->cell != -1) {
-        int c = e->cell;
-        g_game.cell_flags[c] &= ~0x40;
-        g_game.cell_flags[c] |= 0x80;
-        set_event(3, 1);
-        e->cell = -1;
-    }
-    if (e->target_cell != -1) {
-        int c = e->target_cell;
-        g_game.cell_flags[c] &= ~0x40;
-        g_game.cell_flags[c] |= 0x80;
-        set_event(3, 1);
-        e->target_cell = -1;
-    }
-    Job *j = job_find(idx);
-    if (j) {
-        j->arg = 1;
-        j->event_mask = 2;
-        int d = g_game.diff_index;
-        if (d < 0) d = 0;
-        if (d > 11) d = 11;
-        j->reload = nm_troggle_speed[d] + nm_rand(0, 90);
-        j->count = j->reload;
-    }
-}
-
-/* 0x8db6: troggle caught/retreat animation */
-static void troggle_caught_8db6(int idx) {
-    Entity *e = &g_game.entities[idx];
-    e->frame = 12;
-    e->anim_counter = 0;
-    mark_cell_a15d(e->cell);
-    Job *j = job_find(idx);
-    if (j) {
-        j->event_mask = 2;
-        j->arg = 5;
-        j->reload = 1;
-        j->count = 1;
-        j->extra = 0;
-    }
-    Job *mjob = job_find(4);
-    if (mjob && e->cell == g_game.entities[0].cell && mjob->arg == 6)
-        g_game.entities[0].frame = -1;
-    for (int i = 1; i <= g_troggle_count; i++) {
-        if (i == idx) continue;
-        if (g_game.entities[i].cell == e->cell) {
-            Job *oj = job_find(i);
-            if (oj && oj->arg == 6) g_game.entities[i].frame = -1;
-        }
-    }
-    sound_event(9); /* 0x8edb: warning/retreat actor installed */
-    troggle_reorder(idx);
-}
-
-/* 0x9d41: troggle caught/eat animation completion */
-static void troggle_death_anim_9d41(int idx) {
-    Entity *e = &g_game.entities[idx];
-    anim_tick_7f5b(idx);
-    int c = current_job_extra(idx);
-    Job *mj = job_find(4);
-    if (mj && mj->arg == 4 && g_game.entities[0].cell == e->cell) {
-        mj->arg = 6;
-        c = 0;
-    }
-    int cur = e->cell;
-    c++;
-    if (c < 0x15) {
-        set_job_extra(idx, c);
-        mark_cell_a15d(cur);
-        return;
-    }
-    troggle_enter_cell_9b16(idx, 2);
-    mj = job_find(4);
-    if (cur >= 0 && cur == g_game.entities[0].cell && mj && mj->arg == 6) {
-        int sp = e->species;
-        kill_muncher(0);
-        sound_event(10); /* 0x9dd4: player-bite terminal removes Muncher */
-        g_msg_modal = 1;
-        g_msg_kind = 1;
-        g_msg_species = sp;
-        g_msg_excl = nm_rand(0, 5);
-        g_msg_factor_ready = 0;
-    } else {
-        for (int i = 1; i <= g_troggle_count; i++) {
-            if (i == idx) continue;
-            if (g_game.entities[i].cell == cur) {
-                Job *oj = job_find(i);
-                if (oj && oj->arg == 6) {
-                    troggle_leave_92dd(i);
-                    sound_event(11); /* 0x9e58: cannibal victim retires */
-                }
-            }
-        }
-    }
-    mark_cell_a15d(cur);
-}
-
-
-static int overlap_troggle_cell_8277(int cell, int idx);
-
-/* 0x9ca0: check troggle target cell overlap with muncher/other troggles */
-static void troggle_cell_check_9ca0(int cell, int idx) {
-    if (!overlap_troggle_cell_8277(cell, idx)) return;
-    if (cell == g_game.entities[0].cell) {
-        Job *mj = job_find(4);
-        if (mj && mj->arg == 4) mj->arg = 6;
-    }
-    for (int i = 1; i <= g_troggle_count; i++) {
-        if (i == idx) continue;
-        if (g_game.entities[i].cell == cell) {
-            Job *oj = job_find(i);
-            if (oj && oj->arg == 4) oj->arg = 6;
-        }
-    }
-}
-
-/* Exact 0x8277 overlap geometry check: cell is current/target cell of the
-   troggle, with original 15px vertical / 24px horizontal margins. */
-static int overlap_troggle_cell_8277(int cell, int idx) {
-    Entity *e = &g_game.entities[idx];
-    if (!e->active) return 0;
-    Job *j = job_find(idx);
-    int arg = j ? j->arg : 0;
-    if (arg != 3) return e->cell == cell;
-    if (e->cell == cell) {
-        switch (e->dir_mode) {
-        case 0: return (e->y - e->ty) > 15;
-        case 1: return (e->tx - e->x) > 24;
-        case 2: return (e->ty - e->y) > 15;
-        default: return (e->x - e->tx) > 24;
-        }
-    } else if (e->target_cell == cell) {
-        switch (e->dir_mode) {
-        case 0: return (e->y - e->ty) < 15;
-        case 1: return (e->tx - e->x) < 24;
-        case 2: return (e->ty - e->y) < 15;
-        default: return (e->x - e->tx) < 24;
-        }
-    }
-    return 0;
-}
-
-/* 0x9f19: troggle controller state 3 (cell effects / movement / arrival) */
-static void troggle_update_9f19(int idx) {
-    Entity *e = &g_game.entities[idx];
-    int cur = e->cell;
-    int tgt = e->target_cell;
-    if (cur != -1 && g_game.safe_zone[cur]) {
-        if (overlap_troggle_cell_8277(cur, idx)) {
-            species_cell_effect_81de(idx);
-            if (!board_clear_check_a183()) return;
-            troggle_leave_92dd(idx);
-            sound_event(11); /* 0x9f93/0x9fde: safe displacement */
-            return;
-        }
-    }
-    if (tgt != -1 && g_game.safe_zone[tgt]) {
-        if (overlap_troggle_cell_8277(tgt, idx)) {
-            species_cell_effect_81de(idx);
-            if (!board_clear_check_a183()) return;
-            troggle_leave_92dd(idx);
-            sound_event(11); /* 0x9f93/0x9fde: safe displacement */
-            return;
-        }
-    }
-    troggle_cell_check_9ca0(tgt, idx);
-    int arrived = move_entity_871a(idx);
-    if (!arrived) return;
-    if (e->cell != -1) {
-        troggle_enter_cell_9b16(idx, e->dir_mode);
-    } else {
-        troggle_leave_92dd(idx);
-    }
-}
-
-/* 0xa049: troggle controller state 4 (pause timer / catch check) */
-static void troggle_pause_a049(int idx) {
-    Entity *e = &g_game.entities[idx];
-    int c = current_job_extra(idx) - 1;
-    set_job_extra(idx, c);
-    int go = (c < 0);
-    Job *mj = job_find(4);
-    if (mj && mj->arg == 4 && g_game.entities[0].cell == e->cell) {
-        mj->arg = 6;
-        troggle_caught_8db6(idx);
-        go = 0;
-    } else if (mj && mj->arg == 6 && g_game.entities[0].cell == e->cell) {
-        troggle_caught_8db6(idx);
-        go = 0;
-    } else {
-        for (int i = 1; i <= g_troggle_count; i++) {
-            if (i == idx) continue;
-            if (g_game.entities[i].cell == e->cell) {
-                Job *oj = job_find(i);
-                if (oj && oj->arg == 6) {
-                    troggle_caught_8db6(idx);
-                    go = 0;
-                    break;
-                }
-            }
-        }
-    }
-    if (go) troggle_next_move_904d(idx);
-}
-
-/* 0x904d: choose next cell/direction and start movement */
-static void troggle_next_move_904d(int idx) {
-    Entity *e = &g_game.entities[idx];
-    species_cell_effect_81de(idx);
-    if (!board_clear_check_a183()) return;
-    troggle_ai_8099(idx);
-    int c = e->cell;
-    if (c < 0) return;
-    int col = cell_col(c), row = cell_row(c);
-    int dir = e->dir_mode;
-    int frame_base = 2;
-    int nc = col, nr = row;
-    for (;;) {
-        nc = col; nr = row;
-        switch (dir) {
-        case 0: nr--; frame_base = 2; break;
-        case 1: nc++; frame_base = 5; break;
-        case 2: nr++; frame_base = 8; break;
-        default: nc--; frame_base = 11; break;
-        }
-        int in_bounds = (nr >= 0 && nr < 5 && nc >= 0 && nc < 6);
-        if (in_bounds) {
-            int target = nr * 6 + nc;
-            if (g_game.safe_zone[target]) {
-                int turn = (nm_rand(0, 2) == 0) ? -1 : 1;
-                dir = (dir + turn + 4) % 4;
-                continue;
-            }
-        }
-        /* in-bounds non-safe cell, or out-of-bounds exit: accept */
-        break;
-    }
-    e->dir_mode = dir;
-    e->anim_counter = 2;
-    e->frame = frame_base;
-    e->tx = nc * 48 + 20;
-    e->ty = nr * 30 + 26;
-    int in_bounds = (nr >= 0 && nr < 5 && nc >= 0 && nc < 6);
-    if (in_bounds) {
-        int target = nr * 6 + nc;
-        e->target_cell = target;
-        g_game.cell_flags[target] |= 0x40;
-    } else {
-        e->target_cell = -1;
-    }
-    if (e->cell >= 0) g_game.cell_flags[e->cell] |= 0x60;
-    Job *j = job_find(idx);
-    if (j) {
-        j->arg = 3;
-        j->event_mask = 2;
-        int d = g_game.diff_index;
-        if (d < 0) d = 0;
-        if (d > 11) d = 11;
-        static const int intervals[12] = {3,3,3,3,2,2,2,2,1,1,1,1};
-        j->reload = intervals[d];
-        j->count = intervals[d];
-    }
-    troggle_reorder(idx);
-}
-
-/* troggle controller handler (0x9e8a) */
-static void troggle_handler_9e8a(int idx) {
-    Entity *e = &g_game.entities[idx];
-    Job *j = job_find(idx);
-    if (!j) return;
-    switch (j->arg) {
-    case 1:
-        troggle_spawn_init_8416(idx);
-        break;
-    case 2: {
-        j->arg = 3;
-        j->event_mask = 2;
-        int d = g_game.diff_index;
-        if (d < 0) d = 0;
-        if (d > 11) d = 11;
-        static const int intervals[12] = {3,3,3,3,2,2,2,2,1,1,1,1};
-        j->reload = intervals[d];
-        j->count = intervals[d];
-        troggle_reorder(idx);
-        break;
-    }
-    case 3:
-        troggle_update_9f19(idx);
-        break;
-    case 4:
-        troggle_pause_a049(idx);
-        break;
-    case 5:
-        troggle_death_anim_9d41(idx);
-        break;
-    default:
-        break;
-    }
-    (void)e;
 }
 
 /* 0x94e6: muncher movement update + post-arrival input check */
@@ -792,7 +304,7 @@ static void muncher_move_update_94e6(void) {
     }
     int blocked = 0;
     int mcell = g_game.entities[0].cell;
-    for (int i = 1; i <= g_troggle_count; i++) {
+    for (int i = 1; i <= troggle_get_count(); i++) {
         Entity *t = &g_game.entities[i];
         if (!t->active) continue;
         if (overlap_troggle_cell_8277(mcell, i)) {
@@ -1016,7 +528,7 @@ static void set_wrong_message(int value) {
 }
 
 /* 0x9262: muncher lost a life (wrong answer or troggle) */
-static void kill_muncher(int wrong) {
+void kill_muncher(int wrong) {
     (void)wrong;
     Entity *m = &g_game.entities[0];
     int dead_cell = m->cell;
@@ -1061,7 +573,7 @@ static void muncher_spawn_95e3(void) {
         cell = pick_inner_cell();
         set_current_job_extra_by_id(4, cell);
     }
-    for (int i = 1; i <= g_troggle_count; i++) {
+    for (int i = 1; i <= troggle_get_count(); i++) {
         Entity *t = &g_game.entities[i];
         if (t->cell == cell || t->target_cell == cell) return; /* retry next tick */
     }
@@ -1183,7 +695,7 @@ static void safe_zone_handler_9937(int idx) {
     j->extra = cell;
     j->arg = 1;
     mark_cell_a15d(cell);
-    for (int i = 1; i <= g_troggle_count; i++) {
+    for (int i = 1; i <= troggle_get_count(); i++) {
         if (!overlap_troggle_cell_8277(cell, i)) continue;
         species_cell_effect_81de(i);
         if (!board_clear_check_a183()) return;
@@ -1232,7 +744,7 @@ static void attract_controller_85c1(void) {
 static void start_level_jobs(int start_cell) {
     jobs_reset();
     memset(g_event_flag, 0, sizeof(g_event_flag));
-    memset(g_saved_cell, 0, sizeof(g_saved_cell));
+    troggle_reset_saved_cells();
     input_clear();
     g_icon_state = 2;
     g_hide_level = 0;
@@ -1269,9 +781,10 @@ static void start_level_jobs(int start_cell) {
     if (d < 0) d = 0;
     if (d > 11) d = 11;
     int nt = nm_troggle_count[d];
-    g_troggle_count = nt;
+    troggle_set_count(nt);
     g_game.entity_count = nt + 1;
-    for (int i = 0; i < 3; i++) g_troggle_order[i] = (i < nt) ? i + 1 : 0;
+    for (int i = 0; i < 3; i++)
+        troggle_set_order(i, (i < nt) ? i + 1 : 0);
     for (int i = 1; i <= nt; i++) {
         Entity *t = &g_game.entities[i];
         memset(t, 0, sizeof(*t));
@@ -1745,7 +1258,7 @@ static void game_board_tick(void) {
     Job *mj = job_find(4);
     if (m->cell >= 0 && mj && !g_game.safe_zone[m->cell] &&
         (mj->arg == 3 || mj->arg == 4 || mj->arg == 6)) {
-        for (int i = 1; i <= g_troggle_count; i++) {
+        for (int i = 1; i <= troggle_get_count(); i++) {
             Entity *t = &g_game.entities[i];
             if (!t->active) continue;
             if (!overlap_troggle_cell_8277(m->cell, i)) continue;
@@ -2259,8 +1772,8 @@ static void game_draw_board_scene(int attract) {
 
     /* Muncher first, then troggles in original draw order */
     draw_entity_11f26(&g_game.entities[0]);
-    for (int i = 0; i < g_troggle_count; i++) {
-        int idx = g_troggle_order[i];
+    for (int i = 0; i < troggle_get_count(); i++) {
+        int idx = troggle_get_order(i);
         if (idx >= 1 && idx <= MAX_TROGGLES)
             draw_entity_11f26(&g_game.entities[idx]);
     }

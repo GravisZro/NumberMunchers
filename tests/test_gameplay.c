@@ -297,8 +297,8 @@ static void test_troggle_next_move(void)
                     g_game.entities[1].y = r * 30 + 26;
                     g_game.entities[1].tx = g_game.entities[1].x;
                     g_game.entities[1].ty = g_game.entities[1].y;
-                    g_troggle_count = 1;
-                    g_saved_cell[0] = 0;
+                    troggle_set_count(1);
+                    troggle_reset_saved_cells();
                     for (int i = 0; i < NCELLS; i++) {
                         g_game.cell_value[i] = 1;
                         g_game.cell_flags[i] = 0;
