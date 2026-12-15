@@ -38,6 +38,14 @@ cmake --build build -j
 ./build/nm
 ```
 
+Static 64-bit Windows cross-build (MinGW-w64, static SDL2/CRT/C++):
+
+```sh
+cmake -S . -B build-win64 -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.cmake -DCMAKE_BUILD_TYPE=Release
+cmake --build build-win64 -j
+# output: build-win64/nm.exe
+```
+
 Controls: arrows / I J K M / A Z move, Space munches, Enter pauses, Esc asks
 to quit.  Alt+S toggles sound effects, Alt+M toggles music and Alt+P switches
 between AdLib (YM3812) and PC-speaker effects.  Options can change difficulty,
