@@ -128,7 +128,7 @@ static uint32_t orig_rng_state(void)
 
 static void check_rng_state(void)
 {
-    check_u32("rng state after call", rng_state, orig_rng_state());
+    check_u32("rng state after call", nm_rng_get_state(), orig_rng_state());
 }
 
 static void setup_orig_stubs(void)

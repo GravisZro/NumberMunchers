@@ -182,5 +182,6 @@ void game_finish_to_ui(void);
 int nm_rand(int lo, int hi); /* [lo,hi) */
 uint32_t nm_rand32(void);
 void nm_seed_rng(uint32_t s);
+uint32_t nm_rng_get_state(void);
 
 #endif
