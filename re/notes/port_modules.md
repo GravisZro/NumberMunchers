@@ -81,8 +81,13 @@ assembly routines.
 * **Startup version page** (`0x121b6`): white page from the original
   `LOGO.256` PCX palette/bitmap (embedded as `nm_logo256_pix/pal`), centered
   black `Number Munchers` at y=35, `Version 1.1` at y=47, logo at y=75, and
-  `Copyright 1990, 1991, MECC` at y=185.  Any key or 300 original public PIT
-  ticks (~10.3 s) advances to the splash.
+  `Copyright 1990, 1991, MECC` at y=185.  The logo animation loop at
+  `0x0CDF6`/`0x0CF84` reveals the 320x54 bitmap in 41 interlaced stages
+  (`A=0,8,...,320` clamped to 319): two-row strips alternate copying the
+  rightmost `A+1` source columns to screen-left and the leftmost `A+1`
+  columns to screen-right.  The port steps these stages at 60 Hz so the
+  original slide-in is visible.  Any key or 300 original public PIT ticks
+  (~10.3 s) after the draw completes advances to the splash.
 * **Splash/title screen** (`0x1289d`): PCX `0x1775`; text box flags `0x140`,
   top bound `0x0fff` -> centered text `Press a key for Muncher Menu` at y=185
   in black (index 0).  Any key enters the main menu.

@@ -31,6 +31,14 @@ static int g_erase_target = -1;
 static int g_info_cancel = 0;
 static double g_attract_idle = 0.0;
 static double g_version_timer = 0.0;
+/* Startup LOGO.256 interlaced slide sequence (0x0CDF6 loop at 0xCF84):
+   41 horizontal stages, each sweeping 8 pixels wider across the 320x54 logo.
+   The original has no explicit delay (speed was CPU-bound); present one stage
+   per 60 Hz update so the animation is visible on modern hardware. */
+#define VERSION_ANIM_STEPS 41
+#define VERSION_ANIM_STEP_SECONDS (1.0 / 60.0)
+static int g_version_anim_step = 0;
+static double g_version_anim_accum = 0.0;
 static int g_pw_editing_hint = 0;
 static char g_pw_draft[11], g_pw_hint_draft[51];
 static char g_pw_old[11], g_pw_old_hint[51];
@@ -210,6 +218,8 @@ static void build_mode_list(void) {
 void ui_init(void) {
     g_state = ST_VERSION;
     g_version_timer = 0.0;
+    g_version_anim_step = 0;
+    g_version_anim_accum = 0.0;
     g_menu_sel = 1;
     g_opt_sel = 1;
     g_mode_sel = 0;
@@ -232,6 +242,16 @@ void ui_enter_menu(void) {
    auto-playing attract/demo mode (main-screen action 2 / 0x89ad). */
 void ui_update(double dt) {
     if (g_state == ST_VERSION) {
+        if (g_version_anim_step < VERSION_ANIM_STEPS - 1) {
+            if (dt > 0.0) g_version_anim_accum += dt;
+            while (g_version_anim_accum >= VERSION_ANIM_STEP_SECONDS &&
+                   g_version_anim_step < VERSION_ANIM_STEPS - 1) {
+                g_version_anim_accum -= VERSION_ANIM_STEP_SECONDS;
+                g_version_anim_step++;
+            }
+            /* Original waits 300 ticks only after the logo draw completes. */
+            return;
+        }
         if (dt > 0.0) g_version_timer += dt;
         if (g_version_timer >= 300.0 / ORIGINAL_TICKS_PER_SECOND) {
             g_version_timer = 0.0;
@@ -339,8 +359,31 @@ void ui_enter_name_entry(void) {
 static void draw_version(void) {
     memcpy(g_pal, nm_logo256_pal, 768);
     gfx_clear(255); /* white background in LOGO.256 palette */
-    for (int y = 0; y < 55; y++)
-        memcpy(&g_fb[(75 + y) * SCREEN_W], &nm_logo256_pix[y * 320], 320);
+
+    /* Port of 0x0D03F/0x0CF84/0x0CFA0: the logo is revealed in 41 stages
+       (A = 0,8,...,320, clamped to 319).  Two-row strips alternate between
+       copying the rightmost A+1 source columns to the left of the screen
+       (rows with B%4==0) and the leftmost A+1 columns to the right
+       (rows with B%4==2), producing the original interlaced slide-in. */
+    int A = g_version_anim_step * 8;
+    if (A > SCREEN_W - 1) A = SCREEN_W - 1;
+    int width = A + 1;
+    for (int B = 0; B < 54; B += 2) {
+        int sx, dx;
+        if ((B & 3) == 0) {
+            sx = SCREEN_W - 1 - A;
+            dx = 0;
+        } else {
+            sx = 0;
+            dx = SCREEN_W - 1 - A;
+        }
+        for (int row = 0; row < 2; row++) {
+            int sy = B + row;
+            if (sy >= 55) break;
+            memcpy(&g_fb[(75 + sy) * SCREEN_W + dx],
+                   &nm_logo256_pix[sy * SCREEN_W + sx], (size_t)width);
+        }
+    }
     gfx_draw_text_centered(35, "Number Munchers", 0, 8);
     gfx_draw_text_centered(47, "Version 1.1", 0, 8);
     gfx_draw_text_centered(185, "Copyright 1990, 1991, MECC", 0, 8);
