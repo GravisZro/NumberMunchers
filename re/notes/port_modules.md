@@ -291,10 +291,11 @@ assembly routines.
     the original asymmetric branch: switching to speaker with music enabled
     stops all channels; switching back only restarts demo music in state 2.
 * **Continuous OPL2 playback**
-  * `src/opl_emu.cpp` wraps the Nuked OPL3 core from DOSBox Staging
-    (`other/dosbox-staging/src/libs/nuked/`), configured as DOSBox's
-    `OplMode::Opl2` (49,716 Hz, `OPL3_Reset` + DOSBox tone-generator init,
-    buffered register writes, mono left output).
+  * `src/opl_emu.cpp` wraps the Nuked OPL3 core from DOSBox Staging, vendored
+    as `src/opl3.c`, `src/opl3.h`, `src/wf_rom.h` (license in
+    `src/opl3_LICENSE.txt`), configured as DOSBox's `OplMode::Opl2`
+    (49,716 Hz, `OPL3_Reset` + DOSBox tone-generator init, buffered register
+    writes, mono left output).
   * `src/sound.c` runs one continuously clocked chip: channel 0 receives
     replaceable gameplay effects while the conductor stream 16 (`GSND 16`,
     8 tracks on channels 1..8, 7,680 ticks = 105,431 ms) loops in the
