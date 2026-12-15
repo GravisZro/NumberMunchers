@@ -6,6 +6,7 @@
 #include "troggle.h"
 #include "event.h"
 #include "scheduler.h"
+#include "job.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>

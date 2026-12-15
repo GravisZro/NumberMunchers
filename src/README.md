@@ -17,8 +17,8 @@
   and level-complete cartoon scenes every third completed level.
 * `src/mathfuncs.c` – target/cell generation, arithmetic expression generation,
   decoys, prime/divisor helpers, and factor-pair examples.
-* `src/scheduler.c` – job engine, job table, event/timer job scheduling, and
-  handler dispatch.
+* `src/job.c` – job table and job create/find/remove/extra helpers.
+* `src/scheduler.c` – event/timer job scheduling and handler dispatch.
 * `src/event.c` – input queue and scheduler event-flag helpers.
 * `src/prng.c` – original Turbo C-compatible PRNG helpers (`nm_rand`,
   `nm_rand32`, `nm_seed_rng`).

@@ -3,6 +3,7 @@
 #include "troggle.h"
 #include "event.h"
 #include "scheduler.h"
+#include "job.h"
 #include "mathfuncs.h"
 #include "sound.h"
 #include <string.h>
