@@ -34,7 +34,7 @@ jobs:
           ROOT=package
           rm -rf "$ROOT"
           mkdir -p "$ROOT/DEBIAN" "$ROOT/usr/games" "$ROOT/usr/share/doc/$PKG"
-          install -Dm755 build-deb/nm "$ROOT/usr/games/$PKG"
+          install -Dm755 build-deb/nmunchers "$ROOT/usr/games/$PKG"
           install -Dm644 LICENSE "$ROOT/usr/share/doc/$PKG/copyright"
           cat > "$ROOT/DEBIAN/control" <<EOF
           Package: $PKG
@@ -80,8 +80,8 @@ jobs:
           cmake --build build-win32 -j"$(nproc)"
       - name: Package zip
         run: |
-          cp build-win32/nm.exe number-munchers.exe
-          zip -j number-munchers-win32.zip number-munchers.exe README.md LICENSE
+          cp build-win32/nmunchers.exe nmunchers.exe
+          zip -j number-munchers-win32.zip nmunchers.exe README.md LICENSE
       - uses: actions/upload-artifact@v7
         with:
           name: windows-win32

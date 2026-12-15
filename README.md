@@ -9,7 +9,7 @@ original executable and resource files in `original/`, based on the game from
 ```sh
 cmake -S . -B build
 cmake --build build
-./build/nm
+./build/nmunchers
 ```
 
 ## Tests
