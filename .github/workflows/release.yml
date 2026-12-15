@@ -56,28 +56,28 @@ jobs:
 
   win32:
     name: Windows x86 executable
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: msys2 {0}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: msys2/setup-msys2@v2
-        with:
-          msystem: MINGW32
-          update: true
-          install: >-
-            zip
-            mingw-w64-i686-toolchain
-            mingw-w64-i686-cmake
-            mingw-w64-i686-make
-            mingw-w64-i686-SDL2
+      - name: Install MinGW-w64 and packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential cmake zip \
+            gcc-mingw-w64-i686 g++-mingw-w64-i686 binutils-mingw-w64-i686
+      - name: Download SDL2 MinGW development libraries
+        run: |
+          curl -fsSL -o SDL2-mingw.tar.gz \
+            https://github.com/libsdl-org/SDL/releases/download/release-2.30.9/SDL2-devel-2.30.9-mingw.tar.gz
+          tar xzf SDL2-mingw.tar.gz
       - name: Configure and build
         run: |
-          cmake -S . -B build-win32 -G "MinGW Makefiles" \
+          cmake -S . -B build-win32 \
+            -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-i686.cmake \
+            -DSDL2_DIR="$PWD/SDL2-2.30.9/i686-w64-mingw32/lib/cmake/SDL2" \
             -DCMAKE_BUILD_TYPE=Release \
             -DNM_BUILD_TESTS=OFF
-          cmake --build build-win32 -j
+          cmake --build build-win32 -j"$(nproc)"
       - name: Package zip
         run: |
           cp build-win32/nm.exe number-munchers.exe
