@@ -1856,12 +1856,11 @@ static void scene_blit_actor(uint8_t *surface, const SceneActor *a) {
             int sxp = sx + x;
             if (dx < 0 || dx >= SCREEN_W || sxp < 0 || sxp >= pcx->w) continue;
             uint8_t idx = pcx->pixels[syp * pcx->w + sxp];
-            /* MECC cartoon PCXF sheets store their white matte at palette
-               index 255 (RGB 252,252,252, the standard white entry shared by
-               all five scene sheets and their continuation sheets).  Key that
-               exact palette index as transparent; white artwork in other
-               palette slots (3/15/16) stays opaque. */
-            if (idx == 255) continue;
+            /* Original cutscene actor blit (0x1a254 -> VGA256 driver
+               0x1aaed) is a raw rect copy with no color key or alpha mask;
+               palette index 255 is opaque white like the scene backdrop and
+               is required to cover actors hidden by later frames (e.g. the
+               explosion aftermath in scene 2). */
             surface[dy * SCREEN_W + dx] = idx;
         }
     }

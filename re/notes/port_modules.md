@@ -318,6 +318,12 @@ assembly routines.
     driver keeps one slot per OPL channel, so later launches replace earlier
     ones on the same channel.  The five bank scores are 17516/18368/19191/
     26495/19562 ms and are played once (tracks end with opcode 0x88).
+  * OPL init writes the original driver's `REG 01h=20h` (waveform select
+    enable), `REG 08h=00h` and `REG BDh=00h`.  The 0x16D5 track-launch reset
+    sequence leaves the channel keyed off instead of writing a zero-frequency
+    key-on (`B0=20h`) before the track's first note; this avoids a ymfm
+    feedback limit-cycle buzz during the long pre-note rests in cutscene 2
+    while first notes still key on normally.
   * Streams 4/5: periodic Time Out square activates/expires.  The recurring
     safe-zone jobs (`DS:069c` limits `2,2,2,2,2,2,2,1,1,1,1,1`, `DS:06b4`
     initially active `1,1,1,0,...`, random(0,210)+210 periods, interior 3x4
