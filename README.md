@@ -28,9 +28,9 @@ original executable and resource files in `original/`.
 * `src/game.c` – game board/HUD/entity rendering, gameplay logic, recurring
   safe-zone/Time Out jobs, and the attract/demo auto-player and transitions
   (board → terminal feedback → hold → Wipe → Hall → Wipe → logo → next board).
-* `src/sound.c`, `src/opl_emu.cpp` – recovered MECC GSND/PSND/ADLI sequencer,
-  continuous YM3812/OPL playback (vendored BSD-3-Clause `ymfm` in
-  `third_party/ymfm`) and PC-speaker synthesis.
+* `src/sound.c`, `src/wavegen_synth.cpp` – recovered MECC GSND/PSND/ADLI
+  sequencer, OPL/AdLib-style sample generation using the `wavegen` submodule
+  (sine/triangle/saw oscillators per operator) and PC-speaker synthesis.
 * `src/main.c` – SDL2 front-end, 60 Hz fixed-step loop, key mapping.
 
 ## Build & run

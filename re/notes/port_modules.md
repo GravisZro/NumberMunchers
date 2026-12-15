@@ -224,7 +224,7 @@ assembly routines.
     name entry if qualified (score >= 50).
   * controls: arrows / IJKM / A,Z; Space munch; Enter pause; Esc quit prompt.
 
-## 4. Sound and music (`src/sound.c`, `src/opl_emu.cpp`, `third_party/ymfm`)
+## 4. Sound and music (`src/sound.c`, `src/wavegen_synth.cpp`, `wavegen`)
 
 * **Embedded original resources**
   * `NM.RES` `GSND`, `PSND` and the five `ADLI` banks stay compiled into
@@ -250,15 +250,18 @@ assembly routines.
     original 50 ms, submits stream 1 (or stream 2 on enabling).  Alt+P follows
     the original asymmetric branch: switching to speaker with music enabled
     stops all channels; switching back only restarts demo music in state 2.
-* **Continuous YM3812 playback**
-  * `src/opl_emu.cpp` wraps the vendored BSD-3-Clause `ymfm` YM3812 core
-    clocked at 3,579,545 Hz (~49,715 Hz native rate).
-  * `src/sound.c` runs one continuously clocked chip: channel 0 receives
+* **wavegen-based AdLib sample generator**
+  * `src/wavegen_synth.cpp` consumes the exact decoded OPL register writes
+    and drives wavegen `Sine`, `Triangle` and `SawTooth` oscillators (from the
+    `wavegen` submodule) for the 18 operators (2 per channel) at 48 kHz.
+  * The register layer recovers per-operator multiplier/TL/AR/DR/SL/RR/wave
+    select and channel fnum/block/key-on/feedback/connection state, applies an
+    ADSR envelope and carrier/modulator mixing, and clamps to mono 16-bit PCM.
+  * `src/sound.c` keeps the original event/channel lifetime: channel 0 receives
     replaceable gameplay effects while the conductor stream 16 (`GSND 16`,
-    8 tracks on channels 1..8, 7,680 ticks = 105,431 ms) loops if started by
-    the attract/demo path.  Register write timestamps are preserved, and the
-    audio callback resamples to the opened SDL device rate only when the
-    device rejects the native rate.
+    8 tracks on channels 1..8, 7,680 ticks = 105,431 ms) loops in the
+    attract/demo path, preserving register-write timestamps and resampling only
+    if the opened SDL device rejects the 48 kHz rate.
   * PC-speaker mode synthesizes the original PIT channel-2 integer divisor
     square wave (`0x1234DD / frequency`, frequencies `<=18 Hz` silent, ±9000
     amplitude) from the decoded speaker write timeline.

@@ -6,13 +6,13 @@
 #include <math.h>
 #include <stdio.h>
 
-/* C interface to the ymfm YM3812 wrapper in opl_emu.cpp. */
-void *nm_opl_create(void);
-void nm_opl_destroy(void *);
-void nm_opl_reset(void *);
-void nm_opl_write(void *, uint8_t, uint8_t);
-uint32_t nm_opl_sample_rate(void *);
-void nm_opl_generate(void *, int16_t *, int);
+/* C interface to the wavegen-based OPL/AdLib sample generator. */
+void *nm_wave_create(void);
+void nm_wave_destroy(void *);
+void nm_wave_reset(void *);
+void nm_wave_write(void *, uint8_t, uint8_t);
+uint32_t nm_wave_sample_rate(void *);
+void nm_wave_generate(void *, int16_t *, int);
 
 /* Option state mirrors original DS:586a, DS:61b8 and CS:3ae. */
 int g_sound_enabled = 1;
@@ -561,8 +561,8 @@ typedef struct {
 } ScheduledSpeaker;
 
 static SDL_AudioDeviceID g_dev = 0;
-static uint32_t g_rate = 49715;       /* YM3812 native sample rate/timeline */
-static uint32_t g_output_rate = 49715;/* opened SDL device rate */
+static uint32_t g_rate = 48000;       /* wavegen sample rate/timeline */
+static uint32_t g_output_rate = 48000;/* opened SDL device rate */
 static int16_t g_rs_prev = 0, g_rs_curr = 0;
 static double g_rs_phase = 0.0;
 static int g_rs_started = 0;
@@ -592,7 +592,7 @@ static double g_spk_phase = 0.0;
 
 static void chip_write(uint8_t reg, uint8_t value) {
     g_regs[reg] = value;
-    if (g_chip) nm_opl_write(g_chip, reg, value);
+    if (g_chip) nm_wave_write(g_chip, reg, value);
 }
 
 static void clear_speaker(void) {
@@ -754,7 +754,7 @@ static int16_t produce_native_sample(void) {
     apply_score_writes_locked();
     apply_effect_writes_locked();
     int16_t chip_sample = 0;
-    if (g_chip) nm_opl_generate(g_chip, &chip_sample, 1);
+    if (g_chip) nm_wave_generate(g_chip, &chip_sample, 1);
     int16_t spk_sample = g_speaker_effects ? speaker_next_sample() : 0;
     g_generated++;
     return g_speaker_effects ? spk_sample : chip_sample;
@@ -824,10 +824,10 @@ void sound_init(void) {
 int sound_open_audio(void) {
     if (g_dev) return 1;
     if (!g_chip) {
-        g_chip = nm_opl_create();
+        g_chip = nm_wave_create();
         if (!g_chip) return 0;
-        nm_opl_reset(g_chip);
-        uint32_t rate = nm_opl_sample_rate(g_chip);
+        nm_wave_reset(g_chip);
+        uint32_t rate = nm_wave_sample_rate(g_chip);
         if (rate) g_rate = rate;
     }
     if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) return 0;
@@ -868,7 +868,7 @@ void sound_close_audio(void) {
     sound_free(&g_effect);
     sound_free(&g_score);
     if (g_chip) {
-        nm_opl_destroy(g_chip);
+        nm_wave_destroy(g_chip);
         g_chip = NULL;
     }
 }
