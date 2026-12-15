@@ -234,21 +234,33 @@ static int execute_thread(SceneScript *s, SceneThread *t) {
 void scene_tick(SceneScript *s) {
     if (!s || !s->valid) return;
     s->callback_count = 0;
+    s->event_count = 0;
     for (int i = 0; i < s->thread_count; i++) {
         SceneThread *t = &s->threads[i];
         t->previous_actor = t->actor;
         t->dirty = 0;
         t->detached = 0;
-        if (t->actor.ended) continue;
-        if (t->wait_ticks > 0) {
-            advance_movement(t);
-            --t->wait_ticks;
-            if (t->wait_ticks > 0) continue;
+        if (!t->actor.ended) {
+            int run = 1;
+            if (t->wait_ticks > 0) {
+                advance_movement(t);
+                --t->wait_ticks;
+                if (t->wait_ticks > 0) run = 0;
+            }
+            if (run) {
+                if (!execute_thread(s, t)) {
+                    s->valid = 0;
+                }
+            }
         }
-        if (!execute_thread(s, t)) {
-            s->valid = 0;
-            break;
+        if (s->event_count < 16) {
+            ScenePaintEvent *ev = &s->events[s->event_count++];
+            ev->previous_actor = t->previous_actor;
+            ev->actor = t->actor;
+            ev->dirty = t->dirty;
+            ev->detached = t->detached;
         }
+        if (!s->valid) break;
     }
     for (int i = 0; i < s->thread_count; i++) {
         s->actors[i] = s->threads[i].actor;

@@ -423,6 +423,8 @@ static int g_scene_debug;
 static int g_scene_index;
 static int g_scene_image;
 static int g_scene_accum;
+static uint8_t g_scene_surface[SCREEN_W * SCREEN_H];
+static uint8_t g_scene_temp[SCREEN_W * SCREEN_H];
 static int g_cartoon_order[5] = {0,1,2,3,4};
 static int g_cartoon_order_index;
 
@@ -1755,6 +1757,116 @@ static void finish_level_cartoon(void) {
     next_level();
 }
 
+typedef struct { int left, top, right, bottom; } SceneRect;
+
+static int scene_actor_rect(const SceneActor *a, SceneRect *r) {
+    if (!a || a->frame < 0) return 0;
+    const NmBtmp *bt = nm_get_btmp(g_scene_image);
+    if (!bt || a->frame >= bt->count) return 0;
+    const NmBtmpEntry *e = &bt->entries[a->frame];
+    int left = e->b;
+    int top = e->a;
+    int width = (int)e->d - (int)e->b + 1;
+    int height = (int)e->c - (int)e->a + 1;
+    if (width <= 0 || height <= 0) return 0;
+    r->left = a->x;
+    r->top = a->y;
+    r->right = a->x + width;
+    r->bottom = a->y + height;
+    return 1;
+}
+
+static int scene_rect_intersects(const SceneRect *a, const SceneRect *b) {
+    return a->left < b->right && b->left < a->right &&
+           a->top < b->bottom && b->top < a->bottom;
+}
+
+static void scene_clear_rect(uint8_t *surface, const SceneRect *r) {
+    int l = r->left < 0 ? 0 : r->left;
+    int t = r->top < 0 ? 0 : r->top;
+    int rr = r->right > SCREEN_W ? SCREEN_W : r->right;
+    int b = r->bottom > SCREEN_H ? SCREEN_H : r->bottom;
+    if (l >= rr || t >= b) return;
+    for (int y = t; y < b; y++)
+        memset(surface + y * SCREEN_W + l, 3, (size_t)(rr - l));
+}
+
+static void scene_blit_actor(uint8_t *surface, const SceneActor *a) {
+    if (!a || !a->visible || a->ended || a->frame < 0) return;
+    const NmBtmp *bt = nm_get_btmp(g_scene_image);
+    if (!bt || a->frame >= bt->count) return;
+    const NmBtmpEntry *e = &bt->entries[a->frame];
+    const NmPcx *pcx = nm_get_pcx((int)e->id);
+    if (!pcx) return;
+    int sx = e->b, sy = e->a;
+    int w = (int)e->d - sx + 1;
+    int h = (int)e->c - sy + 1;
+    for (int y = 0; y < h; y++) {
+        int dy = a->y + y;
+        int syp = sy + y;
+        if (dy < 0 || dy >= SCREEN_H || syp < 0 || syp >= pcx->h) continue;
+        for (int x = 0; x < w; x++) {
+            int dx = a->x + x;
+            int sxp = sx + x;
+            if (dx < 0 || dx >= SCREEN_W || sxp < 0 || sxp >= pcx->w) continue;
+            surface[dy * SCREEN_W + dx] = pcx->pixels[syp * pcx->w + sxp];
+        }
+    }
+}
+
+static void scene_reset_surface(void) {
+    memset(g_scene_surface, 3, sizeof(g_scene_surface));
+}
+
+/* Apply original retained-surface paint events. Baked pieces remain in the
+   surface until a later actor's clean/update rectangle overwrites them. */
+static void scene_apply_paint_events(void) {
+    for (int ei = 0; ei < g_scene.event_count; ei++) {
+        const ScenePaintEvent *ev = &g_scene.events[ei];
+        if (!ev->dirty) continue;
+        int prev_vis = ev->previous_actor.visible && !ev->previous_actor.ended;
+        int cur_vis = ev->actor.visible && !ev->actor.ended;
+        if (!prev_vis && !cur_vis) continue;
+        int moved = ev->previous_actor.x != ev->actor.x ||
+                    ev->previous_actor.y != ev->actor.y;
+        SceneRect dirty[2];
+        int nd = 0;
+        SceneRect pr, cr;
+        int have_pr = prev_vis && scene_actor_rect(&ev->previous_actor, &pr);
+        int have_cr = cur_vis && scene_actor_rect(&ev->actor, &cr);
+        if (prev_vis && (!cur_vis || moved) && have_pr)
+            dirty[nd++] = pr;
+        if (cur_vis && have_cr)
+            dirty[nd++] = cr;
+        if (!nd) continue;
+        if (prev_vis && (!cur_vis || moved) && have_pr)
+            scene_clear_rect(g_scene_surface, &pr);
+        if (cur_vis && have_cr)
+            scene_clear_rect(g_scene_surface, &cr);
+        memcpy(g_scene_temp, g_scene_surface, sizeof(g_scene_surface));
+        for (int i = g_scene.actor_count - 1; i >= 0; i--) {
+            const SceneActor *a = &g_scene.actors[i];
+            if (!a->visible || a->ended) continue;
+            SceneRect ar;
+            if (!scene_actor_rect(a, &ar)) continue;
+            int hits = 0;
+            for (int d = 0; d < nd; d++)
+                if (scene_rect_intersects(&ar, &dirty[d])) { hits = 1; break; }
+            if (hits) scene_blit_actor(g_scene_temp, a);
+        }
+        for (int d = 0; d < nd; d++) {
+            const SceneRect *r = &dirty[d];
+            int l = r->left < 0 ? 0 : r->left;
+            int t = r->top < 0 ? 0 : r->top;
+            int rr = r->right > SCREEN_W ? SCREEN_W : r->right;
+            int bb = r->bottom > SCREEN_H ? SCREEN_H : r->bottom;
+            for (int y = t; y < bb; y++)
+                memcpy(g_scene_surface + y * SCREEN_W + l,
+                       g_scene_temp + y * SCREEN_W + l, (size_t)(rr - l));
+        }
+    }
+}
+
 static int load_scene_script(int scene_idx) {
     static const uint16_t scene0[12] = {8,5,7,6,9,10,11,0,1,2,3,4};
     static const uint16_t scene1[10] = {11,4,5,6,2,1,3,7,8,9};
@@ -1777,6 +1889,7 @@ static int load_scene_script(int scene_idx) {
     g_scene_index = scene_idx;
     g_scene_active = 1;
     g_scene_accum = 0;
+    scene_reset_surface();
     /* Selected-scene loader at 0x0F340 retires all channels before the load
        interval; scene opcode-0D callbacks then use the current ADLI bank. */
     sound_stop_all();
@@ -1817,29 +1930,9 @@ int game_debug_scene_active(void) {
 }
 #endif
 
-static void draw_scene_actor(const SceneActor *a) {
-    if (!a || !a->visible || a->ended || a->frame < 0) return;
-    const NmBtmp *bt = nm_get_btmp(g_scene_image);
-    if (!bt || a->frame >= bt->count) return;
-    const NmBtmpEntry *e = &bt->entries[a->frame];
-    const NmPcx *pcx = nm_get_pcx((int)e->id);
-    if (!pcx) return;
-    int left = e->b;
-    int top = e->a;
-    int width = (int)e->d - (int)e->b + 1;
-    int height = (int)e->c - (int)e->a + 1;
-    if (width <= 0 || height <= 0) return;
-    gfx_blit_pcx_region(pcx, left, top, a->x, a->y, width, height);
-}
-
 static void draw_level_cartoon(void) {
     gfx_set_palette_pcx(g_scene_image);
-    gfx_clear(3); /* white retained scene surface */
-    for (int i = 0; i < g_scene.baked_count; i++)
-        draw_scene_actor(&g_scene.baked[i]);
-    /* Runtime actor vector is painted from last to first. */
-    for (int i = g_scene.actor_count - 1; i >= 0; i--)
-        draw_scene_actor(&g_scene.actors[i]);
+    memcpy(g_fb, g_scene_surface, sizeof(g_scene_surface));
 }
 
 static void game_start_demo_internal(int first_board) {
@@ -2033,6 +2126,7 @@ void game_update(int ticks) {
         while (g_scene_accum >= 6 && g_scene_active) {
             g_scene_accum -= 6;
             scene_tick(&g_scene);
+            if (g_scene.valid) scene_apply_paint_events();
             for (int i = 0; i < g_scene.callback_count; i++) {
                 uint16_t ev = g_scene.callbacks[i];
                 if (ev <= 0xff)

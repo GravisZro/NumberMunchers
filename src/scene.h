@@ -30,12 +30,21 @@ typedef struct {
 } SceneThread;
 
 typedef struct {
+    SceneActor previous_actor;
+    SceneActor actor;
+    int dirty;
+    int detached;
+} ScenePaintEvent;
+
+typedef struct {
     SceneActor *actors;
     int actor_count, actor_cap;
     SceneActor *baked;
     int baked_count, baked_cap;
     uint16_t *callbacks;
     int callback_count, callback_cap;
+    ScenePaintEvent events[16];
+    int event_count;
     SceneThread threads[16];
     int thread_count;
     const uint8_t *script;
