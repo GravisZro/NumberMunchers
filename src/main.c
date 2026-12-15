@@ -175,13 +175,19 @@ int main(int argc, char **argv) {
     game_init_rng();
     ui_init();
 
-    if (argc > 1 && strcmp(argv[1], "--dump") == 0) {
-        run_dump();
-        return 0;
-    }
-    if (argc > 1 && strcmp(argv[1], "--selftest") == 0) {
-        run_selftest();
-        return 0;
+    int fullscreen = 0;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--dump") == 0) {
+            run_dump();
+            return 0;
+        }
+        if (strcmp(argv[i], "--selftest") == 0) {
+            run_selftest();
+            return 0;
+        }
+        if (strcmp(argv[i], "--fullscreen") == 0) {
+            fullscreen = 1;
+        }
     }
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK) != 0) {
         fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
@@ -194,16 +200,25 @@ int main(int argc, char **argv) {
         fprintf(stderr, "Audio unavailable (continuing silently): %s\n", SDL_GetError());
     }
     int scale = 2;
+    Uint32 win_flags = SDL_WINDOW_SHOWN;
+    if (fullscreen) win_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
     g_win = SDL_CreateWindow("Number Munchers (1990 MECC reconstruction)",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-        SCREEN_W * scale, SCREEN_H * scale, SDL_WINDOW_SHOWN);
+        SCREEN_W * scale, SCREEN_H * scale, win_flags);
     if (!g_win) { fprintf(stderr, "CreateWindow failed: %s\n", SDL_GetError()); SDL_Quit(); return 1; }
     g_ren = SDL_CreateRenderer(g_win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
     if (!g_ren) g_ren = SDL_CreateRenderer(g_win, -1, SDL_RENDERER_SOFTWARE);
     if (!g_ren) { fprintf(stderr, "CreateRenderer failed: %s\n", SDL_GetError()); SDL_DestroyWindow(g_win); SDL_Quit(); return 1; }
+    /* Preserve the 320x200 aspect ratio when scaling to fullscreen, with
+       letterboxing/pillarboxing instead of stretching to the display aspect. */
+    if (SDL_RenderSetLogicalSize(g_ren, SCREEN_W, SCREEN_H) != 0) {
+        fprintf(stderr, "RenderSetLogicalSize failed: %s\n", SDL_GetError());
+        SDL_DestroyRenderer(g_ren); SDL_DestroyWindow(g_win); SDL_Quit(); return 1;
+    }
     g_tex = SDL_CreateTexture(g_ren, SDL_PIXELFORMAT_ARGB8888,
         SDL_TEXTUREACCESS_STREAMING, SCREEN_W, SCREEN_H);
     if (!g_tex) { fprintf(stderr, "CreateTexture failed: %s\n", SDL_GetError()); SDL_DestroyRenderer(g_ren); SDL_DestroyWindow(g_win); SDL_Quit(); return 1; }
+    SDL_SetTextureScaleMode(g_tex, SDL_ScaleModeNearest);
     SDL_StartTextInput();
 
     uint64_t freq = SDL_GetPerformanceFrequency();
@@ -226,12 +241,11 @@ int main(int argc, char **argv) {
                 }
             } else if (ev.type == SDL_MOUSEBUTTONDOWN &&
                        ev.button.button == SDL_BUTTON_LEFT) {
-                int wx = SCREEN_W, wy = SCREEN_H;
-                if (g_win) SDL_GetWindowSize(g_win, &wx, &wy);
-                if (wx <= 0) wx = SCREEN_W;
-                if (wy <= 0) wy = SCREEN_H;
-                g_mouse_click_x = ev.button.x * SCREEN_W / wx;
-                g_mouse_click_y = ev.button.y * SCREEN_H / wy;
+                float lx = 0.0f, ly = 0.0f;
+                SDL_RenderWindowToLogical(g_ren, ev.button.x, ev.button.y,
+                                          &lx, &ly);
+                g_mouse_click_x = (int)lx;
+                g_mouse_click_y = (int)ly;
                 if (g_mouse_click_x < 0) g_mouse_click_x = 0;
                 if (g_mouse_click_y < 0) g_mouse_click_y = 0;
                 if (g_mouse_click_x >= SCREEN_W) g_mouse_click_x = SCREEN_W - 1;

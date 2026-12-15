@@ -12,6 +12,12 @@ cmake --build build
 ./build/nmunchers
 ```
 
+Run fullscreen with aspect-correct scaling:
+
+```sh
+./build/nmunchers --fullscreen
+```
+
 ## Tests
 
 Gameplay unit tests run the original DOS code under Unicorn and compare the
