@@ -4,6 +4,7 @@
 #include "mathfuncs.h"
 #include "game_internal.h"
 #include "troggle.h"
+#include "event.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,9 +19,6 @@ Game g_game;
 
 #define NJOBS 16
 static Job g_jobs[NJOBS];
-static int g_event_flag[8];
-static int g_input_queue[16];
-static int g_q_head, g_q_tail, g_q_count;
 static int g_icon_state;       /* 0x599c: 1..3 for HUD life icon animation */
 static int g_hide_level;       /* 0x59fe */
 static int g_level_clear_pending;
@@ -158,31 +156,6 @@ void game_set_eaten_modal(int species, int excl) {
     g_msg_species = species;
     g_msg_excl = excl;
     g_msg_factor_ready = 0;
-}
-
-static void input_clear(void) { g_q_head = g_q_tail = g_q_count = 0; }
-static void input_push(int key) {
-    if (g_q_count >= 10) return;
-    g_input_queue[g_q_tail] = key;
-    g_q_tail = (g_q_tail + 1) % 10;
-    g_q_count++;
-    g_event_flag[1] = 1;
-}
-static int input_peek(void) {
-    if (g_q_count == 0) return 0;
-    return g_input_queue[g_q_head];
-}
-static int input_pop(void) {
-    if (g_q_count == 0) return 0;
-    int k = g_input_queue[g_q_head];
-    g_q_head = (g_q_head + 1) % 10;
-    g_q_count--;
-    g_event_flag[1] = (g_q_count != 0);
-    return k;
-}
-
-void set_event(int idx, int val) {
-    if (idx >= 0 && idx < 8) g_event_flag[idx] = val;
 }
 
 /* 0xa15d: mark cell dirty */
@@ -728,9 +701,8 @@ static void attract_controller_85c1(void) {
 /* Initialize a level's entities and jobs */
 static void start_level_jobs(int start_cell) {
     jobs_reset();
-    memset(g_event_flag, 0, sizeof(g_event_flag));
     troggle_reset_saved_cells();
-    input_clear();
+    events_reset();
     g_icon_state = 2;
     g_hide_level = 0;
     g_level_clear_pending = 0;
@@ -809,7 +781,7 @@ static void start_level_jobs(int start_cell) {
 
 /* Run one original scheduler tick. */
 static void scheduler_tick(void) {
-    g_event_flag[1] = (g_q_count != 0);
+    event_sync_input_flag();
     int mask = 3; /* bit1 (event/input wake) + bit2 (timer) */
     for (int i = 0; i < NJOBS; i++) {
         Job *j = &g_jobs[i];
@@ -817,7 +789,7 @@ static void scheduler_tick(void) {
         int trig = 0;
         if (j->event_mask == 1) {
             int idx = j->reload & 0xffff;
-            if (idx >= 0 && idx < 8 && g_event_flag[idx]) trig = 1;
+            if (idx >= 0 && idx < 8 && event_get(idx)) trig = 1;
         } else if (j->event_mask == 2) {
             j->count--;
             if (j->count <= 0) {

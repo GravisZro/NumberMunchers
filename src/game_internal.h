@@ -17,7 +17,6 @@ typedef struct {
 Job *job_find(int id);
 Job *job_add(int id, int handler, int arg, int mask, int reload, int count,
              int extra);
-void set_event(int idx, int val);
 void mark_cell_a15d(int cell);
 void anim_tick_7f5b(int idx);
 int  move_entity_871a(int idx);
