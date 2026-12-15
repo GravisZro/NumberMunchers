@@ -28,6 +28,3 @@ between AdLib (YM3812) and PC-speaker effects.  Options can change difficulty,
 edit content ranges, erase Hall of Fame, set password and toggle joystick.
 `nm.cfg` in the working directory is loaded/saved in the original MECC
 configuration format; if absent the embedded `CONF` defaults are used.
-
-Debug helpers: `./build/nm --dump` writes PPM screenshots to `/tmp/opencode`,
-`./build/nm --selftest` runs headless gameplay/HOF smoke tests.
