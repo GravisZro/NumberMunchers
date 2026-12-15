@@ -33,8 +33,8 @@ jobs:
           PKG=number-munchers
           ROOT=package
           rm -rf "$ROOT"
-          mkdir -p "$ROOT/DEBIAN" "$ROOT/usr/games" "$ROOT/usr/share/doc/$PKG"
-          install -Dm755 build-deb/nmunchers "$ROOT/usr/games/$PKG"
+          mkdir -p "$ROOT/DEBIAN" "$ROOT/usr/bin" "$ROOT/usr/share/doc/$PKG"
+          install -Dm755 build-deb/nmunchers "$ROOT/usr/bin/nmunchers"
           install -Dm644 LICENSE "$ROOT/usr/share/doc/$PKG/copyright"
           cat > "$ROOT/DEBIAN/control" <<EOF
           Package: $PKG
