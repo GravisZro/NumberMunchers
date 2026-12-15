@@ -35,8 +35,8 @@ original executable and resource files in `original/`.
   changes, waits, loops, synchronization, baked retain layers, callbacks).
 * `src/sound.c`, `src/opl_emu.cpp` – recovered MECC GSND/PSND/ADLI sequencer,
   continuous OPL2 playback using the Nuked OPL3 core from DOSBox Staging
-  (`src/opl3.c`, `src/opl3.h`, `src/wf_rom.h`, LGPL-2.1-or-later; license in
-  `src/opl3_LICENSE.txt`) configured in DOSBox's OPL2 mode, and PC-speaker
+  (`src/nuked/opl3.c`, `src/nuked/opl3.h`, `src/nuked/wf_rom.h`, LGPL-2.1-or-later; license in
+  `src/nuked/opl3_LICENSE.txt`) configured in DOSBox's OPL2 mode, and PC-speaker
   synthesis.
 * `src/main.c` – SDL2 front-end, 60 Hz fixed-step loop, key mapping.
 
