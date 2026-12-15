@@ -6,6 +6,8 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+option(NM_DEBUG_CUTSCENES "Enable debug cutscene viewer (--cutscene N)" OFF)
+
 find_package(SDL2 QUIET)
 if(SDL2_FOUND)
   add_executable(nm src/main.c src/gfx.c src/data.c src/ui.c src/game.c src/assets.c src/scene.c src/sound.c src/opl_emu.cpp ymfm/src/ymfm_opl.cpp ymfm/src/ymfm_adpcm.cpp ymfm/src/ymfm_pcm.cpp)
@@ -29,4 +31,8 @@ else()
   target_include_directories(nm PRIVATE ymfm/src)
   target_include_directories(nm PRIVATE ${SDL2_INCLUDE_DIRS})
   target_link_libraries(nm PRIVATE ${SDL2_LIBRARIES} m)
+endif()
+
+if(NM_DEBUG_CUTSCENES)
+  target_compile_definitions(nm PRIVATE NM_DEBUG_CUTSCENES=1)
 endif()

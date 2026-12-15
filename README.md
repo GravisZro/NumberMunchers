@@ -46,6 +46,15 @@ cmake --build build -j
 ./build/nm
 ```
 
+Debug cutscene viewer (optional compile flag):
+
+```sh
+cmake -S . -B build-cutscenes -DNM_DEBUG_CUTSCENES=ON
+cmake --build build-cutscenes -j
+./build-cutscenes/nm --cutscene 0   # scene 0..4
+# keys: 1-5 select scene, Left/Right cycle, Space/Enter replay, Esc exits
+```
+
 Static 64-bit Windows cross-build (MinGW-w64, static SDL2/CRT/C++):
 
 ```sh
@@ -53,6 +62,9 @@ cmake -S . -B build-win64 -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.cmake -D
 cmake --build build-win64 -j
 # output: build-win64/nm.exe
 ```
+
+The cutscene debug option also works with the Windows cross-build by adding
+`-DNM_DEBUG_CUTSCENES=ON` to the CMake configure command.
 
 Controls: arrows / I J K M / A Z move, Space munches, Enter pauses, Esc asks
 to quit.  Alt+S toggles sound effects, Alt+M toggles music and Alt+P switches

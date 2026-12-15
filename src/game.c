@@ -419,6 +419,7 @@ static const int nm_safe_job_limit[12] = {2,2,2,2,2,2,2,1,1,1,1,1};
    2013/2015/2017/2019/2021), every third completed level. */
 static SceneScript g_scene;
 static int g_scene_active;
+static int g_scene_debug;
 static int g_scene_index;
 static int g_scene_image;
 static int g_scene_accum;
@@ -1754,14 +1755,13 @@ static void finish_level_cartoon(void) {
     next_level();
 }
 
-static void start_level_cartoon(void) {
+static int load_scene_script(int scene_idx) {
     static const uint16_t scene0[12] = {8,5,7,6,9,10,11,0,1,2,3,4};
     static const uint16_t scene1[10] = {11,4,5,6,2,1,3,7,8,9};
     static const uint16_t scene2[9] = {7,9,10,12,4,0,5,1,6};
     static const uint16_t scene3[9] = {10,9,4,5,6,0,1,3,2};
     static const uint16_t scene4[7] = {8,7,1,2,4,3,0};
-    prepare_cartoon_order_101(g_game.level);
-    int scene_idx = g_cartoon_order[g_cartoon_order_index];
+    if (scene_idx < 0 || scene_idx > 4) return 0;
     g_scene_image = 2013 + scene_idx * 2;
     const NmBlob *b = nm_get_scpt(g_scene_image - 1);
     scene_init(&g_scene);
@@ -1772,8 +1772,7 @@ static void start_level_cartoon(void) {
     else if (scene_idx == 4) { order = scene4; n = 7; }
     if (!b || !scene_load(&g_scene, b->data, b->len, order, n)) {
         scene_free(&g_scene);
-        next_level();
-        return;
+        return 0;
     }
     g_scene_index = scene_idx;
     g_scene_active = 1;
@@ -1781,7 +1780,42 @@ static void start_level_cartoon(void) {
     /* Selected-scene loader at 0x0F340 retires all channels before the load
        interval; scene opcode-0D callbacks then use the current ADLI bank. */
     sound_stop_all();
+    return 1;
 }
+
+static void start_level_cartoon(void) {
+    prepare_cartoon_order_101(g_game.level);
+    int scene_idx = g_cartoon_order[g_cartoon_order_index];
+    if (!load_scene_script(scene_idx)) {
+        next_level();
+        return;
+    }
+}
+
+#ifdef NM_DEBUG_CUTSCENES
+void game_debug_stop_cutscene(void) {
+    if (g_scene_active) {
+        g_scene_active = 0;
+        scene_free(&g_scene);
+        sound_stop_all();
+    }
+    g_scene_debug = 0;
+}
+
+void game_debug_start_cutscene(int scene_index) {
+    if (scene_index < 0 || scene_index > 4) return;
+    game_debug_stop_cutscene();
+    g_scene_debug = 1;
+    if (!load_scene_script(scene_index)) {
+        g_scene_debug = 0;
+        ui_enter_title();
+    }
+}
+
+int game_debug_scene_active(void) {
+    return g_scene_active && g_scene_debug;
+}
+#endif
 
 static void draw_scene_actor(const SceneActor *a) {
     if (!a || !a->visible || a->ended || a->frame < 0) return;
@@ -2005,6 +2039,16 @@ void game_update(int ticks) {
                     sound_play_adli(11 + g_scene_index, (int)ev + 3);
             }
             if (g_scene.finished || !g_scene.valid) {
+                if (g_scene_debug) {
+                    int idx = g_scene_index;
+                    scene_free(&g_scene);
+                    g_scene_active = 0;
+                    if (!load_scene_script(idx)) {
+                        g_scene_debug = 0;
+                        ui_enter_title();
+                    }
+                    break;
+                }
                 finish_level_cartoon();
                 break;
             }
@@ -2043,6 +2087,32 @@ void game_update(int ticks) {
 }
 
 void game_key(int key) {
+#ifdef NM_DEBUG_CUTSCENES
+    if (g_scene_active && g_scene_debug) {
+        if (key == K_ESC) {
+            game_debug_stop_cutscene();
+            ui_enter_title();
+        } else if (key >= '1' && key <= '5') {
+            int idx = key - '1';
+            scene_free(&g_scene);
+            g_scene_active = 0;
+            if (!load_scene_script(idx)) { g_scene_debug = 0; ui_enter_title(); }
+        } else if (key == K_LEFT || key == K_RIGHT) {
+            int idx = g_scene_index + (key == K_RIGHT ? 1 : -1);
+            if (idx < 0) idx = 4;
+            if (idx > 4) idx = 0;
+            scene_free(&g_scene);
+            g_scene_active = 0;
+            if (!load_scene_script(idx)) { g_scene_debug = 0; ui_enter_title(); }
+        } else if (key == K_SPACE || key == K_ENTER) {
+            int idx = g_scene_index;
+            scene_free(&g_scene);
+            g_scene_active = 0;
+            if (!load_scene_script(idx)) { g_scene_debug = 0; ui_enter_title(); }
+        }
+        return;
+    }
+#endif
     if (g_scene_active) {
         if (key == K_ESC || key == K_SPACE || key == K_ENTER || key >= 32)
             finish_level_cartoon();
