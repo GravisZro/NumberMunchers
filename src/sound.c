@@ -20,6 +20,9 @@ int g_music_enabled = 1;
 int g_speaker_effects = 0;
 int g_sound_driver_ok = 1;
 
+/* Currently loaded scene sound bank (original 0x0F4B3 / 0x0F4FD load). */
+static int g_adli_bank_id = 0;
+
 /* ------------------------------------------------------------------ */
 /* MECC GSND/PSND/ADLI bytecode decoder (0x6260 sequencer)            */
 /* ------------------------------------------------------------------ */
@@ -524,6 +527,103 @@ static void decode_number_score_loop(const uint8_t *res, size_t size, MeccSound 
     stable_sort_writes(out);
 }
 
+/* Scene ADLI/PSND stream 38 is a conductor stream: it sets the track
+   tempo (`0xA6`), rhythm-depth bits (`0xAE`/`0xAF`), and launches track
+   streams with `0x82 index`.  The driver keeps one slot per OPL channel, so
+   a later launch on the same channel replaces an earlier one.  The launched
+   tracks are finite bytecode streams, not a looped section like GSND 16. */
+static void decode_adli_conductor(const uint8_t *res, size_t size,
+                                  size_t stream_off, MeccSound *out) {
+    if (!res || stream_off < 0x204 || stream_off + 2 > size) return;
+    if (res[stream_off] != 9) return;
+    int track_by_ch[9];
+    int prio_by_ch[9];
+    for (int i = 0; i < 9; i++) { track_by_ch[i] = -1; prio_by_ch[i] = -1; }
+    uint8_t rate = 0xb4;
+    uint8_t bd_state = 0;
+    uint8_t bd_vals[16];
+    int bd_count = 0;
+    size_t p = stream_off + 2;
+    while (p < size) {
+        uint8_t op = res[p++];
+        if (op == 0x88) break;
+        if (p >= size) break;
+        uint8_t arg = res[p++];
+        if (op == 0xa6) {
+            rate = arg;
+        } else if (op == 0xae) {
+            bd_state = (uint8_t)((bd_state & 0x7f) | ((arg & 1) << 7));
+            if (bd_count < 16) bd_vals[bd_count++] = bd_state;
+        } else if (op == 0xaf) {
+            bd_state = (uint8_t)((bd_state & 0xbf) | ((arg & 1) << 6));
+            if (bd_count < 16) bd_vals[bd_count++] = bd_state;
+        } else if (op == 0x82) {
+            size_t toff = read16(res + (size_t)arg * 2);
+            if (toff < 0x204 || toff + 2 > size) continue;
+            uint8_t ch = res[toff];
+            uint8_t prio = res[toff + 1];
+            if (ch >= 9) continue;
+            if (prio_by_ch[ch] >= 0 && (int8_t)prio < prio_by_ch[ch]) continue;
+            track_by_ch[ch] = arg;
+            prio_by_ch[ch] = (int8_t)prio;
+        }
+    }
+    int ntr = 0;
+    for (int ch = 0; ch < 9; ch++) if (track_by_ch[ch] >= 0) ntr++;
+    if (!ntr) return;
+
+    for (int i = 0; i < bd_count; i++) {
+        OplWrite *pw = (OplWrite *)realloc(out->writes,
+            (size_t)(out->write_count + 1) * sizeof(OplWrite));
+        if (!pw) { sound_free(out); return; }
+        out->writes = pw;
+        out->writes[out->write_count].ms = 0;
+        out->writes[out->write_count].reg = 0xbd;
+        out->writes[out->write_count].value = bd_vals[i];
+        out->write_count++;
+    }
+
+    uint32_t max_ms = 0;
+    int ok = 1;
+    /* Driver services active channels from 8 down to 0. */
+    for (int ch = 8; ch >= 0 && ok; ch--) {
+        if (track_by_ch[ch] < 0) continue;
+        size_t toff = read16(res + (size_t)track_by_ch[ch] * 2);
+        append_launch_writes(out, (uint8_t)ch);
+        Decoder d;
+        decoder_init(&d, res, size, toff + 2, (uint8_t)ch, rate);
+        if (!dec_run(&d, 144000, 0)) {
+            free(d.writes); free(d.speaker); ok = 0; break;
+        }
+        uint32_t dur = tick_ms(d.ticks);
+        if (dur > max_ms) max_ms = dur;
+        /* Remove the five-channel reset preamble; launch writes above carry
+           the complete original 0x16D5 sequence including both B0 writes. */
+        int start = d.write_count >= 5 ? 5 : 0;
+        if (d.write_count < 5) { ok = 0; free(d.writes); free(d.speaker); break; }
+        for (int k = start; k < d.write_count; k++) {
+            OplWrite *pw = (OplWrite *)realloc(out->writes,
+                (size_t)(out->write_count + 1) * sizeof(OplWrite));
+            if (!pw) { ok = 0; break; }
+            out->writes = pw;
+            out->writes[out->write_count++] = d.writes[k];
+        }
+        if (!ok) { free(d.writes); free(d.speaker); break; }
+        for (int k = 0; k < d.speaker_count; k++) {
+            SpeakerWrite *ps = (SpeakerWrite *)realloc(out->speaker,
+                (size_t)(out->speaker_count + 1) * sizeof(SpeakerWrite));
+            if (!ps) { ok = 0; break; }
+            out->speaker = ps;
+            out->speaker[out->speaker_count++] = d.speaker[k];
+        }
+        free(d.writes); free(d.speaker);
+    }
+    if (!ok || out->write_count == 0) { sound_free(out); return; }
+    out->valid = 1;
+    out->duration_ms = max_ms;
+    stable_sort_writes(out);
+}
+
 static MeccSound decode_mecc(const uint8_t *res, size_t size, uint8_t index) {
     MeccSound out;
     memset(&out, 0, sizeof(out));
@@ -535,6 +635,10 @@ static MeccSound decode_mecc(const uint8_t *res, size_t size, uint8_t index) {
     uint8_t channel = res[stream_off];
     if (channel == 9 && index == 16) {
         decode_number_score_loop(res, size, &out);
+        return out;
+    }
+    if (channel == 9 && index == 38) {
+        decode_adli_conductor(res, size, stream_off, &out);
         return out;
     }
     if (channel > 9) return out;
@@ -831,6 +935,10 @@ void sound_play_adli(int bank_id, int stream) {
     SDL_UnlockAudioDevice(g_dev);
 }
 
+void sound_set_adli_bank(int bank_id) {
+    g_adli_bank_id = bank_id;
+}
+
 static int g_driver_present(void) { return g_sound_driver_ok; }
 
 void sound_init(void) {
@@ -937,6 +1045,16 @@ void sound_event(int id) {
             install_score_locked(&snd, 1);
             SDL_UnlockAudioDevice(g_dev);
             sound_free(&snd);
+        } else if (stream == 38) {
+            /* 0xA6: stream 38 of the currently loaded scene sound bank. */
+            const NmBlob *b = nm_get_adli(g_adli_bank_id);
+            if (!b) return;
+            MeccSound snd = decode_mecc(b->data, b->len, 38);
+            if (!snd.valid || !g_dev) { sound_free(&snd); return; }
+            SDL_LockAudioDevice(g_dev);
+            install_score_locked(&snd, 0);
+            SDL_UnlockAudioDevice(g_dev);
+            sound_free(&snd);
         }
         return;
     }
@@ -1014,6 +1132,18 @@ int sound_selftest(void) {
         MeccSound s = decode_mecc(nm_psnd, sizeof(nm_psnd), (uint8_t)stream);
         sound_free(&s);
     }
-    printf("sound decode ok: streams 0-16, 105431 ms score, 8 tracks\n");
+    /* All five scene-bank stream 38 conductors and launched music tracks. */
+    for (int i = 0; i < nm_adli_count; i++) {
+        const NmBlob *b = &nm_adli_list[i];
+        MeccSound s = decode_mecc(b->data, b->len, 38);
+        if (!s.valid || s.write_count < 100 || s.duration_ms < 10000u) {
+            fprintf(stderr, "sound: ADLI %d stream 38 mismatch (%u ms, %d writes)\n",
+                    b->id, s.duration_ms, s.write_count);
+            sound_free(&s);
+            return 0;
+        }
+        sound_free(&s);
+    }
+    printf("sound decode ok: streams 0-16, 105431 ms score, 8 tracks, 5 scene scores\n");
     return 1;
 }

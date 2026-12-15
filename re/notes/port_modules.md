@@ -164,8 +164,9 @@ assembly routines.
   the recovered per-scene thread orders, ticks at the original 10 Hz rate,
   composes the 320x200 scene from BTMP/PCXF frames onto the white retained
   surface, dispatches opcode-0D events through the current ADLI scene bank
-  (`event+3`; PSND 11 in speaker mode), and advances the cartoon order at
-  teardown.
+  (`event+3`; PSND 11 in speaker mode), starts the cutscene score by loading
+  scene bank 11..15 (`0x0F4B3`) and submitting wrapper event `0xA6` -> that
+  bank's stream 38 conductor, and advances the cartoon order at teardown.
 * **Name entry**: "You made it into the / Number Munchers Hall of Fame!" plus
   input box; Enter inserts into the mode's Hall of Fame block (count at +0,
   10 entries × 30 bytes at +6, name[26] + uint32 score), saves `nm.cfg`.
@@ -301,8 +302,14 @@ assembly routines.
   * 15: ordinary board completion (`0xa1c4`).
   * 0x90/16: attract/demo conductor music.  It starts only when the demo
     begins and loops through board/feedback/hold/Wipe/Hall/logo transitions;
-    demo exit and normal `game_start` retire it with GSND 0.  0xA6/38 post-wipe
-    cartoon score is decoded but awaits the cartoon scene system.
+    demo exit and normal `game_start` retire it with GSND 0.
+  * 0xA6/38: cutscene/ADLI conductor score.  The wrapper strips bit 0x80 to
+    stream 38 of the currently loaded ADLI bank (PSND has no stream 38, so
+    speaker mode is silent).  The conductor sets the global rate with 0xA6,
+    writes BD depth bits for 0xAE/0xAF, and launches tracks with 0x82; the
+    driver keeps one slot per OPL channel, so later launches replace earlier
+    ones on the same channel.  The five bank scores are 17516/18368/19191/
+    26495/19562 ms and are played once (tracks end with opcode 0x88).
   * Streams 4/5: periodic Time Out square activates/expires.  The recurring
     safe-zone jobs (`DS:069c` limits `2,2,2,2,2,2,2,1,1,1,1,1`, `DS:06b4`
     initially active `1,1,1,0,...`, random(0,210)+210 periods, interior 3x4

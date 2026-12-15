@@ -1900,6 +1900,10 @@ static int load_scene_script(int scene_idx) {
     /* Selected-scene loader at 0x0F340 retires all channels before the load
        interval; scene opcode-0D callbacks then use the current ADLI bank. */
     sound_stop_all();
+    /* 0x0F4B3 loads the scene ADLI/PSND bank; 0x0F101 then submits 0xA6,
+       which plays stream 38 of that bank as the cutscene score. */
+    sound_set_adli_bank(11 + g_scene_index);
+    sound_event(0xa6);
     return 1;
 }
 

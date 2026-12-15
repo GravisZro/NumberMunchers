@@ -23,6 +23,8 @@ void sound_event(int id);
 void sound_stop_all(void);
 /* Scene-bank callback (original wrapper adds 3; ADLI 11..15 / PSND 11). */
 void sound_play_adli(int bank_id, int stream);
+/* Select the loaded scene sound bank used by the music-class 0xA6 event. */
+void sound_set_adli_bank(int bank_id);
 /* Alt+P device switch (original 0xd214 branch semantics). */
 void sound_toggle_speaker(void);
 

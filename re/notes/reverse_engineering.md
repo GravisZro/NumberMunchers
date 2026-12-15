@@ -198,3 +198,15 @@ Difficulty names (DS 0x22fd..): 3rd Grade Easy/Advanced, 4th Grade Easy/Advanced
 * **HOF config layout**: 6 blocks of `0x132` bytes at config offset `0x160`:
   `uint16 count` at +0, then 10 entries of 30 bytes (`name[26]`, `uint32 score`
   at +26).  Scores below 50 never qualify.
+
+## Cutscene-hacked original executable
+- `re/tools/make_cutscene_hack.py` patches the unpacked original
+  `re/NM_UNP.EXE` into `re/NM_CUTSCENES.EXE` (default), skipping the title
+  path and entering scheduler action 6 (`0x12A52` / `0x0F101`) directly after
+  the version page.
+- Patches: scheduler descriptor `DGROUP:1536+4` action `1 -> 6`; the two
+  next-action immediates at `0x0F197` and `0x0F2E6` (`5 -> 6`) so scenes
+  advance immediately; seed cartoon order `DGROUP:5F7A` as `0..4` and shorten
+  the startup BSS clear end `0x63B6 -> 0x5F7A` so the seed survives.  The
+  original shuffle at `0x0F137` still runs and all five scenes cycle.
+- `--scene N` (0..4) seeds all five order slots with N to repeat one cutscene.
