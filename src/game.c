@@ -387,6 +387,26 @@ static int g_msg_value;
 static int g_msg_species;
 static int g_msg_excl;
 
+/* Original attract/demo mode (DS:596c / 0x89ad / 0x85c1 / 0x12927).
+   Phases follow one demo board -> feedback -> restored hold -> Wipe -> Hall
+   -> Wipe -> splash/logo -> Wipe -> next demo board. */
+enum {
+    ATTRACT_BOARD = 0,
+    ATTRACT_FEEDBACK,
+    ATTRACT_BOARD_HOLD,
+    ATTRACT_WIPE_HALL,
+    ATTRACT_HALL,
+    ATTRACT_WIPE_SPLASH,
+    ATTRACT_SPLASH,
+    ATTRACT_WIPE_BOARD
+};
+static int g_attract_active;
+static int g_attract_phase = ATTRACT_BOARD;
+static int g_attract_timer;
+static int g_attract_wipe_frame;
+static int g_attract_wipe_collision;
+static int g_attract_wipe_steps;
+
 static int cell_x(int c) { return nm_cell_bounds[c][1]; }
 static int cell_y(int c) { return nm_cell_bounds[c][0]; }
 static int cell_row(int c) { return c / 6; }
@@ -400,6 +420,7 @@ static int pick_inner_cell(void);
 static void muncher_move_8bba(int dir);
 static void muncher_munch_8a31(void);
 static void muncher_caught_kill(void);
+static void attract_begin_hall_transition(int collision);
 
 /* Original pixel speeds 0x5ab4/0x5ab6: 12/10 px per movement update. */
 static int g_speed_x = 12;
@@ -544,6 +565,13 @@ static void troggle_reorder(int id) {
 static int board_clear_check_a183(void) {
     for (int i = 0; i < NCELLS; i++)
         if (g_game.cell_value[i] > 0) return 1;
+    if (g_attract_active) {
+        /* Demo completeLevel calls beginAttractHallTransition directly: no
+           stream 15 and no user level increment. */
+        if (g_attract_phase == ATTRACT_BOARD)
+            attract_begin_hall_transition(0);
+        return 0;
+    }
     if (!g_game.game_over && !g_level_clear_pending) {
         g_level_clear_pending = 1;
         g_game.level_clear_timer = 2;
@@ -1382,6 +1410,47 @@ static void muncher_handler_944d(void) {
     }
 }
 
+/* Original public PIT scheduler tick is ~29.1375 Hz; our fixed gameplay
+   clock is 60 Hz.  Convert original job/interstitial tick counts exactly. */
+static int orig_ticks_to_60hz(int t) {
+    return (int)((double)t * 60.0 / 29.1375336 + 0.5);
+}
+
+/* 0x85c1: attract demo action chooser (job 7, selector 5). */
+static void attract_controller_85c1(void) {
+    Job *j = job_find(7);
+    if (j) {
+        int d = orig_ticks_to_60hz(nm_rand(0, 30) + 15);
+        j->reload = d;
+        j->count = d;
+    }
+    Entity *m = &g_game.entities[0];
+    int cell = m->cell;
+    if (cell < 0 || cell >= NCELLS) return;
+    int val = g_game.cell_value[cell];
+    if (val > 0) {
+        input_push(' ');
+        return;
+    }
+    if (val < 0) {
+        if (nm_rand(0, 10) == 0) input_push(' ');
+        return;
+    }
+    int initial = nm_rand(0, 4);
+    int chosen = -1;
+    for (int k = 0; k < 4; k++) {
+        int d = (initial + k) & 3;
+        int nr = cell_row(cell) + dir_dr(d);
+        int nc = cell_col(cell) + dir_dc(d);
+        if (nr < 0 || nr >= 5 || nc < 0 || nc >= 6) continue;
+        int tc = nr * 6 + nc;
+        if (g_game.cell_value[tc] > 0) { chosen = d; break; }
+    }
+    if (chosen < 0) chosen = initial;
+    static const int dir_keys[4] = {'I', 'K', 'M', 'J'};
+    input_push(dir_keys[chosen]);
+}
+
 /* Initialize a level's entities and jobs */
 static void start_level_jobs(int start_cell) {
     jobs_reset();
@@ -1441,6 +1510,12 @@ static void start_level_jobs(int start_cell) {
     for (int i = nt + 1; i <= MAX_TROGGLES; i++)
         memset(&g_game.entities[i], 0, sizeof(Entity));
 
+    /* 0x9856: demo setup adds the 20-byte job at DS:0730 (id 7, selector 5),
+       mask 2, initial 30 original ticks -> 62 ticks at 60 Hz. */
+    if (g_attract_active) {
+        int d = orig_ticks_to_60hz(30);
+        job_add(7, 5, 0, 2, d, d, 0);
+    }
     /* Job 8 renders board on event flag 3; not needed in immediate-mode renderer.
        Job 9/10 update score/lives labels; likewise unnecessary. */
     set_event(3, 1);
@@ -1486,6 +1561,9 @@ static void scheduler_tick(void) {
             g_icon_state = 2;
             set_event(6, 1);
             job_remove(id);
+            break;
+        case 5:
+            if (id == 7) attract_controller_85c1();
             break;
         default:
             break;
@@ -1572,9 +1650,53 @@ void game_init_rng(void) {
     nm_seed_rng((uint32_t)time(NULL));
 }
 
+static void game_start_demo_internal(int first_board) {
+    if (first_board) sound_stop_all();
+    memset(&g_game, 0, sizeof(g_game));
+    g_attract_active = 1;
+    g_attract_phase = ATTRACT_BOARD;
+    g_attract_timer = 0;
+    g_attract_wipe_frame = 0;
+    g_attract_wipe_collision = 0;
+    g_msg_modal = 0; g_msg_kind = 0; g_level_clear_pending = 0;
+    g_hide_level = 0; g_icon_state = 2;
+    g_game.selected_mode = 5; /* Challenge-like component selection */
+    g_game.mode = 0;
+    g_game.score = 0;
+    g_game.lives = 3;
+    /* 0x89fd random(0,9); board setup advances tier and visible level once. */
+    int roll = nm_rand(0, 9);
+    g_game.diff_index = roll;
+    g_game.level = roll + 1;
+    g_game.pending_dir = -1;
+    g_game.munch_cell = -1;
+    content_to_ranges();
+    init_targets();
+    next_level();
+    const NmPcx *menu = nm_get_pcx(0x1779);
+    if (menu) memcpy(g_pal, menu->palette, 768);
+    g_pal[0] = 0; g_pal[1] = 0; g_pal[2] = 121;
+    /* 0x89ea / 0x129be: demo board setup starts GSND 16 (event 0x90). */
+    if (first_board) sound_event(0x90);
+}
+
+void game_start_demo(void) {
+    game_start_demo_internal(1);
+}
+
+int game_attract_active(void) { return g_attract_active; }
+int game_attract_wants_score(void) {
+    return g_attract_active &&
+           (g_attract_phase == ATTRACT_BOARD ||
+            g_attract_phase == ATTRACT_FEEDBACK ||
+            g_attract_phase == ATTRACT_BOARD_HOLD ||
+            g_attract_phase == ATTRACT_WIPE_HALL);
+}
+
 void game_start(int mode) {
     /* Normal board setup stops the resident stream (0x89c2 / GSND 0). */
     sound_stop_all();
+    g_attract_active = 0;
     memset(&g_game, 0, sizeof(g_game));
     g_game.selected_mode = mode;
     g_game.mode = (mode == 5) ? 0 : mode;
@@ -1602,7 +1724,120 @@ void game_start(int mode) {
 int game_is_over(void) { return g_game.game_over && g_game.game_over_timer <= 0; }
 void game_cleanup(void) {}
 
+static void game_board_tick(void) {
+    scheduler_tick();
+    /* Continuous muncher/troggle contact check: prevents walking through a
+       troggle while preserving the original chomp animation/timer. */
+    if (g_game.game_over || g_level_clear_pending) return;
+    if (g_attract_active && g_attract_phase != ATTRACT_BOARD) return;
+    Entity *m = &g_game.entities[0];
+    Job *mj = job_find(4);
+    if (m->cell >= 0 && mj && !g_game.safe_zone[m->cell] &&
+        (mj->arg == 3 || mj->arg == 4 || mj->arg == 6)) {
+        for (int i = 1; i <= g_troggle_count; i++) {
+            Entity *t = &g_game.entities[i];
+            if (!t->active) continue;
+            if (!overlap_troggle_cell_8277(m->cell, i)) continue;
+            if (mj->arg == 3 || mj->arg == 4) mj->arg = 6;
+            Job *tj = job_find(i);
+            if (tj && (tj->arg == 4 || tj->arg == 6)) {
+                troggle_caught_8db6(i);
+            }
+            break;
+        }
+    }
+}
+
+static void attract_begin_hall_transition(int collision) {
+    g_attract_wipe_collision = collision;
+    g_attract_phase = ATTRACT_BOARD_HOLD;
+    /* 39 capture frames after a terminal = 0.5565 s ~= 33 ticks at 60 Hz. */
+    g_attract_timer = 33;
+}
+
+static void attract_update(int ticks) {
+    for (int tick = 0; tick < ticks; tick++) {
+        switch (g_attract_phase) {
+        case ATTRACT_BOARD:
+            if (g_game.message_timer > 0) g_game.message_timer--;
+            if (g_msg_modal || g_game.game_over) {
+                g_attract_wipe_collision = (g_msg_modal && g_msg_kind == 1);
+                g_attract_phase = ATTRACT_FEEDBACK;
+                g_attract_timer = orig_ticks_to_60hz(150);
+                break;
+            }
+            game_board_tick();
+            break;
+        case ATTRACT_FEEDBACK:
+            if (g_game.message_timer > 0) g_game.message_timer--;
+            if (--g_attract_timer <= 0) {
+                g_msg_modal = 0;
+                g_msg_kind = 0;
+                g_msg_value = 0;
+                g_attract_phase = ATTRACT_BOARD_HOLD;
+                g_attract_timer = 33;
+            }
+            break;
+        case ATTRACT_BOARD_HOLD:
+            if (--g_attract_timer <= 0) {
+                g_attract_phase = ATTRACT_WIPE_HALL;
+                g_attract_wipe_frame = 0;
+                g_attract_wipe_steps = g_attract_wipe_collision ? 6 : 7;
+                g_attract_timer = g_attract_wipe_steps;
+            }
+            break;
+        case ATTRACT_WIPE_HALL:
+            if (g_attract_timer > 1) {
+                g_attract_timer--;
+                g_attract_wipe_frame++;
+            } else {
+                g_attract_timer = 0;
+                g_attract_phase = ATTRACT_HALL;
+                g_attract_timer = orig_ticks_to_60hz(450);
+            }
+            break;
+        case ATTRACT_HALL:
+            if (--g_attract_timer <= 0) {
+                g_attract_phase = ATTRACT_WIPE_SPLASH;
+                g_attract_wipe_frame = 0;
+                g_attract_timer = 6;
+            }
+            break;
+        case ATTRACT_WIPE_SPLASH:
+            if (g_attract_timer > 1) {
+                g_attract_timer--;
+                g_attract_wipe_frame++;
+            } else {
+                g_attract_timer = 0;
+                g_attract_phase = ATTRACT_SPLASH;
+                g_attract_timer = orig_ticks_to_60hz(450);
+            }
+            break;
+        case ATTRACT_SPLASH:
+            if (--g_attract_timer <= 0) {
+                g_attract_phase = ATTRACT_WIPE_BOARD;
+                g_attract_wipe_frame = 0;
+                g_attract_timer = 9;
+            }
+            break;
+        case ATTRACT_WIPE_BOARD:
+            if (g_attract_timer > 1) {
+                g_attract_timer--;
+                g_attract_wipe_frame++;
+            } else {
+                g_attract_timer = 0;
+                game_start_demo_internal(0);
+            }
+            break;
+        }
+    }
+}
+
 void game_update(int ticks) {
+    if (g_attract_active) {
+        attract_update(ticks);
+        return;
+    }
     if (g_game.paused || g_game.quit_confirm) return;
     for (int tick = 0; tick < ticks; tick++) {
         if (g_game.message_timer > 0) g_game.message_timer--;
@@ -1623,31 +1858,20 @@ void game_update(int ticks) {
             }
             continue;
         }
-        scheduler_tick();
-        /* Continuous muncher/troggle contact check: prevents walking through a
-           troggle while preserving the original chomp animation/timer. */
-        if (!g_game.game_over && !g_level_clear_pending) {
-            Entity *m = &g_game.entities[0];
-            Job *mj = job_find(4);
-            if (m->cell >= 0 && mj && !g_game.safe_zone[m->cell] &&
-                (mj->arg == 3 || mj->arg == 4 || mj->arg == 6)) {
-                for (int i = 1; i <= g_troggle_count; i++) {
-                    Entity *t = &g_game.entities[i];
-                    if (!t->active) continue;
-                    if (!overlap_troggle_cell_8277(m->cell, i)) continue;
-                    if (mj->arg == 3 || mj->arg == 4) mj->arg = 6;
-                    Job *tj = job_find(i);
-                    if (tj && (tj->arg == 4 || tj->arg == 6)) {
-                        troggle_caught_8db6(i);
-                    }
-                    break;
-                }
-            }
-        }
+        game_board_tick();
     }
 }
 
 void game_key(int key) {
+    if (g_attract_active) {
+        /* Any key exits the demo back to the title/main menu and retires its
+           resident score with GSND 0 (original 0x10d20). */
+        g_attract_active = 0;
+        g_msg_modal = 0;
+        sound_stop_all();
+        ui_enter_menu();
+        return;
+    }
     if (g_msg_modal) {
         if (key == K_SPACE || key == K_ENTER || key == K_ESC)
             g_msg_modal = 0;

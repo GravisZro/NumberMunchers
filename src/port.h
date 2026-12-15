@@ -69,6 +69,9 @@ void ui_enter_name_entry(void);
 void ui_draw(void);
 void ui_key(int key);
 void ui_text_input(const char *s);
+void ui_update(double dt);
+void ui_draw_attract_hall(int mode);
+void ui_draw_attract_splash(void);
 
 /* Prompts / generic boxes */
 int ui_confirm_quit(void); /* not blocking; handled in state */
@@ -149,6 +152,9 @@ extern Game g_game;
 
 void game_init_rng(void);
 void game_start(int mode);
+void game_start_demo(void);
+int  game_attract_active(void);
+int  game_attract_wants_score(void);
 void game_update(int ticks); /* fixed 60Hz ticks */
 void game_draw(void);
 void game_key(int key);
