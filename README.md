@@ -68,6 +68,18 @@ cmake --build build-win64 -j
 The cutscene debug option also works with the Windows cross-build by adding
 `-DNM_DEBUG_CUTSCENES=ON` to the CMake configure command.
 
+Static Linux build (static SDL2, libgcc and libstdc++; remaining system
+libraries such as libc/X11/audio may stay dynamic unless static versions are
+installed):
+
+```sh
+cmake -S . -B build-static -DNM_STATIC_LINUX=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build-static -j
+# optional fully static link (requires static system libraries):
+cmake -S . -B build-static -DNM_STATIC_LINUX=ON -DNM_STATIC_LINUX_FULL=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build-static -j
+```
+
 Controls: arrows / I J K M / A Z move, Space munches, Enter pauses, Esc asks
 to quit.  Alt+S toggles sound effects, Alt+M toggles music and Alt+P switches
 between AdLib (YM3812) and PC-speaker effects.  Options can change difficulty,
