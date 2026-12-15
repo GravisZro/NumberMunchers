@@ -211,7 +211,7 @@ static void test_troggle_ai(void)
                 for (size_t si = 0; si < sizeof(seeds) / sizeof(seeds[0]); si++) {
                     int mc = (layouts[li].safe ? 14 : 15);
                     memset(&g_game, 0, sizeof(g_game));
-                    memset(g_jobs, 0, sizeof(g_jobs));
+                    jobs_reset();
                     g_game.entities[0].active = 1;
                     g_game.entities[0].cell = mc;
                     g_game.entities[0].x = 100;
@@ -282,7 +282,7 @@ static void test_troggle_next_move(void)
                 for (size_t si = 0; si < sizeof(seeds) / sizeof(seeds[0]); si++) {
                     int r = cell / 6, c = cell % 6;
                     memset(&g_game, 0, sizeof(g_game));
-                    memset(g_jobs, 0, sizeof(g_jobs));
+                    jobs_reset();
                     g_game.diff_index = 5;
                     g_game.entities[0].active = 1;
                     g_game.entities[0].cell = 0;

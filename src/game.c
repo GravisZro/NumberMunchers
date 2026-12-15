@@ -5,6 +5,7 @@
 #include "game_internal.h"
 #include "troggle.h"
 #include "event.h"
+#include "scheduler.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,8 +18,6 @@ Game g_game;
 
 /* ---------- entities / original job engine ---------- */
 
-#define NJOBS 16
-static Job g_jobs[NJOBS];
 static int g_icon_state;       /* 0x599c: 1..3 for HUD life icon animation */
 static int g_hide_level;       /* 0x59fe */
 static int g_level_clear_pending;
@@ -120,36 +119,8 @@ static void detect_cpu_speed(void) {
     else { g_speed_x = 12; g_speed_y = 10; }
 }
 
-Job *job_find(int id) {
-    for (int i = 0; i < NJOBS; i++)
-        if (g_jobs[i].active && g_jobs[i].id == id) return &g_jobs[i];
-    return NULL;
-}
-Job *job_add(int id, int handler, int arg, int mask, int reload, int count, int extra) {
-    Job *e = job_find(id);
-    if (e) { e->handler = handler; e->arg = arg; e->event_mask = mask;
-             e->reload = reload; e->count = count; e->extra = extra; return e; }
-    for (int i = 0; i < NJOBS; i++) {
-        if (!g_jobs[i].active) {
-            g_jobs[i].active = 1;
-            g_jobs[i].id = id;
-            g_jobs[i].handler = handler;
-            g_jobs[i].arg = arg;
-            g_jobs[i].event_mask = mask;
-            g_jobs[i].reload = reload;
-            g_jobs[i].count = count;
-            g_jobs[i].extra = extra;
-            return &g_jobs[i];
-        }
-    }
-    return NULL;
-}
-static void job_remove(int id) {
-    Job *e = job_find(id);
-    if (e) e->active = 0;
-}
-static void jobs_reset(void) { memset(g_jobs, 0, sizeof(g_jobs)); }
 void game_set_hide_level(int v) { g_hide_level = v; }
+void game_set_icon_state(int v) { g_icon_state = v; }
 void game_set_eaten_modal(int species, int excl) {
     g_msg_modal = 1;
     g_msg_kind = 1;
@@ -214,16 +185,6 @@ int move_entity_871a(int idx) {
     e->cell = e->target_cell;
     e->target_cell = -1;
     return 1;
-}
-
-/* 0x893c: read current job's extra dword */
-int current_job_extra(int id) {
-    Job *j = job_find(id);
-    return j ? j->extra : 0;
-}
-void set_job_extra(int id, int v) {
-    Job *j = job_find(id);
-    if (j) j->extra = v;
 }
 
 /* 0xa183: return 1 if any positive cell remains; schedule level clear if none */
@@ -436,12 +397,6 @@ static void muncher_munch_8a31(void) {
     }
 }
 
-/* 0x9aef set job extra */
-static void set_current_job_extra_by_id(int id, int v) {
-    Job *j = job_find(id);
-    if (j) j->extra = v;
-}
-
 /* 0x7e7a: add score and extra lives */
 static void add_score_original(void) {
     uint32_t old = g_game.score;
@@ -493,7 +448,7 @@ void kill_muncher(int wrong) {
     m->cell = -1;
     m->target_cell = -1;
     m->moving = 0;
-    set_current_job_extra_by_id(4, dead_cell);
+    set_job_extra(4, dead_cell);
     if (dead_cell >= 0) mark_cell_a15d(dead_cell);
     set_icon_state_9a3e(3);
     g_game.lives--;
@@ -529,7 +484,7 @@ static void muncher_spawn_95e3(void) {
     int cell = current_job_extra(4);
     if (cell < 0 || cell >= NCELLS) {
         cell = pick_inner_cell();
-        set_current_job_extra_by_id(4, cell);
+        set_job_extra(4, cell);
     }
     for (int i = 1; i <= troggle_get_count(); i++) {
         Entity *t = &g_game.entities[i];
@@ -592,7 +547,7 @@ static void munch_completion_93a9(void) {
 }
 
 /* 0x944d: muncher controller job handler (job 4, handler 2) */
-static void muncher_handler_944d(void) {
+void muncher_handler_944d(void) {
     Job *mj = job_find(4);
     if (!mj) return;
     switch (mj->arg) {
@@ -634,7 +589,7 @@ static int choose_safe_zone_cell_895e(void) {
    arg/active==0: marker inactive, timer expiry activates it (stream 4,
    displacing overlapping Troggles with stream 11).
    arg/active==1: marker active, timer expiry deactivates it (stream 5). */
-static void safe_zone_handler_9937(int idx) {
+void safe_zone_handler_9937(int idx) {
     Job *j = job_find(12 + idx);
     if (!j) return;
     if (j->arg == 1) {
@@ -664,7 +619,7 @@ static void safe_zone_handler_9937(int idx) {
 }
 
 /* 0x85c1: attract demo action chooser (job 7, selector 5). */
-static void attract_controller_85c1(void) {
+void attract_controller_85c1(void) {
     Job *j = job_find(7);
     if (j) {
         int d = orig_ticks_to_60hz(nm_rand(0, 30) + 15);
@@ -777,58 +732,6 @@ static void start_level_jobs(int start_cell) {
        Job 9/10 update score/lives labels; likewise unnecessary. */
     set_event(3, 1);
     set_event(5, 1);
-}
-
-/* Run one original scheduler tick. */
-static void scheduler_tick(void) {
-    event_sync_input_flag();
-    int mask = 3; /* bit1 (event/input wake) + bit2 (timer) */
-    for (int i = 0; i < NJOBS; i++) {
-        Job *j = &g_jobs[i];
-        if (!j->active) continue;
-        int trig = 0;
-        if (j->event_mask == 1) {
-            int idx = j->reload & 0xffff;
-            if (idx >= 0 && idx < 8 && event_get(idx)) trig = 1;
-        } else if (j->event_mask == 2) {
-            j->count--;
-            if (j->count <= 0) {
-                j->count = j->reload;
-                trig = 1;
-            }
-        } else if (j->event_mask & mask) {
-            trig = 1;
-        }
-        if (!trig) continue;
-        int id = j->id;
-        int handler = j->handler;
-        switch (handler) {
-        case 1:
-            if (id >= 1 && id <= 3) troggle_handler_9e8a(id);
-            break;
-        case 2:
-            if (id == 4) muncher_handler_944d();
-            break;
-        case 3:
-            set_event(5, 0);
-            g_hide_level = 0;
-            job_remove(id);
-            break;
-        case 4:
-            g_icon_state = 2;
-            set_event(6, 1);
-            job_remove(id);
-            break;
-        case 5:
-            if (id == 7) attract_controller_85c1();
-            break;
-        case 6:
-            if (id >= 12 && id <= 13) safe_zone_handler_9937(id - 12);
-            break;
-        default:
-            break;
-        }
-    }
 }
 
 /* ---------- game flow ---------- */

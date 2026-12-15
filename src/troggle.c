@@ -2,6 +2,7 @@
 #include "game_internal.h"
 #include "troggle.h"
 #include "event.h"
+#include "scheduler.h"
 #include "mathfuncs.h"
 #include "sound.h"
 #include <string.h>
