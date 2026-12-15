@@ -14,6 +14,9 @@ jobs:
     name: Debian package
     runs-on: ubuntu-latest
     container: debian:bookworm-slim
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Install build dependencies and git
         run: |
