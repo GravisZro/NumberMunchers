@@ -1,0 +1,694 @@
+/* Cutscene integration tests: compare the C scene VM, retained-surface
+   renderer, timings, and audio callbacks/bank setup against the original DOS
+   routines executed under Unicorn. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <math.h>
+
+#include "orig_vm.h"
+#include "../src/game.c"
+
+#ifndef NM_ORIGINAL_EXE
+#define NM_ORIGINAL_EXE "re/work/NM_UNP.EXE"
+#endif
+
+#define ORIG_DS_PARA 0x2734u
+#define ORIG_CODE_BASE 0x6260u
+#define ORIG_SCENE_OFF 0x5f60u
+#define ORIG_CALLBACK_LOG_COUNT 0x630eu
+#define ORIG_CALLBACK_LOG_DATA  0x6310u
+#define ORIG_ALLOC_STATE 0x6300u
+
+#define ORIG_IMAGE_BASE 0x5200u
+#define ORIG_SCRIPT_BASE 0x5000u
+#define ORIG_ACTOR_BASE 0x4000u
+
+static OrigVm *g_vm;
+static int g_checks, g_failures;
+static const char *g_case = "init";
+
+static void check_u32(const char *what, uint32_t got, uint32_t want)
+{
+    g_checks++;
+    if (got != want) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] %s: got 0x%x (%u), expected 0x%x (%u)\n",
+                g_case, what, got, got, want, want);
+    }
+}
+
+static void check_i32(const char *what, int got, int want)
+{
+    g_checks++;
+    if (got != want) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] %s: got %d, expected %d\n",
+                g_case, what, got, want);
+    }
+}
+
+static uint16_t rd16(uint32_t linear) { return orig_vm_read16(g_vm, linear); }
+static int16_t rds16(uint32_t linear) { return (int16_t)rd16(linear); }
+
+static void patch_far_ptr_ret(uint16_t seg, uint16_t off,
+                              uint16_t ax, uint16_t dx)
+{
+    uint8_t b[7] = { 0xb8, ax & 0xff, ax >> 8, 0xba, dx & 0xff, dx >> 8, 0xcb };
+    orig_vm_write(g_vm, (uint32_t)seg * 16u + off, b, sizeof(b));
+}
+
+static void patch_retf_n(uint16_t seg, uint16_t off, uint16_t n)
+{
+    uint8_t b[3] = { 0xca, n & 0xff, n >> 8 };
+    orig_vm_write(g_vm, (uint32_t)seg * 16u + off, b, sizeof(b));
+}
+
+static const uint16_t scene_orders[5][13] = {
+    { 8, 5, 7, 6, 9, 10, 11, 0, 1, 2, 3, 4, 0xffff },
+    { 11, 4, 5, 6, 2, 1, 3, 7, 8, 9, 0xffff },
+    { 7, 9, 10, 12, 4, 0, 5, 1, 6, 0xffff },
+    { 10, 9, 4, 5, 6, 0, 1, 3, 2, 0xffff },
+    { 8, 7, 1, 2, 4, 3, 0, 0xffff }
+};
+static const int scene_order_counts[5] = { 12, 10, 9, 9, 7 };
+static const uint16_t scene_images[5] = { 0x7dd, 0x7df, 0x7e1, 0x7e3, 0x7e5 };
+static const uint16_t scene_scripts[5] = { 0x7dc, 0x7de, 0x7e0, 0x7e2, 0x7e4 };
+
+static void zero_guest_data(void)
+{
+    uint8_t zbss[0x63b6 - 0x574e];
+    memset(zbss, 0, sizeof(zbss));
+    orig_vm_ds_write(g_vm, 0x574e, zbss, sizeof(zbss));
+    uint8_t zona[4096];
+    memset(zona, 0, sizeof(zona));
+    orig_vm_write(g_vm, (uint32_t)ORIG_ACTOR_BASE * 16u, zona, sizeof(zona));
+}
+
+static void patch_scene_callback_logger(void)
+{
+    /* Far callback at 0x10d2:0xb: log the sound-event word argument to
+       DS:6310[count++] and return AL=1 (continue script execution). */
+    static const uint8_t stub[] = {
+        0x55, 0x89, 0xe5, 0x53, 0x8b, 0x1e, 0x0e, 0x63,
+        0xd1, 0xe3, 0x8b, 0x46, 0x06, 0x89, 0x87, 0x10,
+        0x63, 0xff, 0x06, 0x0e, 0x63, 0xb8, 0x01, 0x00,
+        0x5b, 0x5d, 0xcb
+    };
+    orig_vm_write(g_vm, 0x10d2b, stub, sizeof(stub));
+    orig_vm_ds_write16(g_vm, ORIG_CALLBACK_LOG_COUNT, 0);
+}
+
+/* Set up a scene by calling the original scene_add_actor loop 0xf69e with
+   resource-manager/allocator stubs.  Returns the initial actor pointers in
+   creation order. */
+static int setup_orig_scene(int scene_idx, uint16_t *ptr_off, uint16_t *ptr_seg,
+                            int *out_n)
+{
+    zero_guest_data();
+    const NmBlob *sc = nm_get_scpt(scene_scripts[scene_idx]);
+    const NmBtmp *bt = nm_get_btmp(scene_images[scene_idx]);
+    if (!sc || !bt) return -1;
+    orig_vm_write(g_vm, (uint32_t)ORIG_SCRIPT_BASE * 16u, sc->data, sc->len);
+
+    uint8_t eb[64 * 12];
+    memset(eb, 0, sizeof(eb));
+    int ec = bt->count > 64 ? 64 : bt->count;
+    for (int i = 0; i < ec; i++) {
+        const NmBtmpEntry *e = &bt->entries[i];
+        uint8_t *p = eb + i * 12;
+        p[0] = (uint8_t)(e->id & 0xff);
+        p[1] = (uint8_t)(e->id >> 8);
+        p[2] = (uint8_t)(e->id >> 16);
+        p[3] = (uint8_t)(e->id >> 24);
+        p[4] = (uint8_t)(e->a & 0xff); p[5] = (uint8_t)(e->a >> 8);
+        p[6] = (uint8_t)(e->b & 0xff); p[7] = (uint8_t)(e->b >> 8);
+        p[8] = (uint8_t)(e->c & 0xff); p[9] = (uint8_t)(e->c >> 8);
+        p[10] = (uint8_t)(e->d & 0xff); p[11] = (uint8_t)(e->d >> 8);
+    }
+    orig_vm_write(g_vm, (uint32_t)ORIG_IMAGE_BASE * 16u, eb, (size_t)ec * 12);
+
+    patch_far_ptr_ret(0x15d2, 0x5ad, 0x0000, ORIG_IMAGE_BASE);
+    patch_far_ptr_ret(0x15d2, 0x2f9, 0x0000, ORIG_SCRIPT_BASE);
+
+    /* Bump allocator for 0xa4-byte PCX-toolkit actor objects. */
+    orig_vm_ds_write16(g_vm, ORIG_ALLOC_STATE, 0);
+    orig_vm_ds_write16(g_vm, ORIG_ALLOC_STATE + 2, ORIG_ACTOR_BASE);
+    static const uint8_t alloc_stub[] = {
+        0xa1, 0x00, 0x63,             /* mov ax,[0x6300] */
+        0x8b, 0x16, 0x02, 0x63,       /* mov dx,[0x6302] */
+        0x53,                         /* push bx */
+        0x8b, 0x1e, 0x00, 0x63,       /* mov bx,[0x6300] */
+        0x81, 0xc3, 0xb0, 0x00,       /* add bx,0xb0 */
+        0x89, 0x1e, 0x00, 0x63,       /* mov [0x6300],bx */
+        0x5b,                         /* pop bx */
+        0xcb                          /* retf */
+    };
+    orig_vm_write(g_vm, 0x259f0, alloc_stub, sizeof(alloc_stub));
+
+    /* Suppress PCX-toolkit rendering during VM comparison; stub out free(). */
+    orig_vm_write8(g_vm, 0x6e6c, 0xcb);
+    patch_retf_n(0x1a25, 0x0004, 0x12);
+    orig_vm_write8(g_vm, 0x25ac0 + 0x2db, 0xcb);
+
+    uint16_t ai[4] = { ORIG_SCENE_OFF, ORIG_DS_PARA, 0, 0 };
+    if (orig_vm_call(g_vm, 0x0626, 0x0000, ai, 4, NULL, NULL) != 0)
+        return -1;
+
+    uint16_t ord[13];
+    memcpy(ord, scene_orders[scene_idx], sizeof(ord));
+    orig_vm_ds_write(g_vm, 0x6200, ord, sizeof(ord));
+    uint16_t aset[5] = {
+        scene_images[scene_idx], scene_scripts[scene_idx],
+        (uint16_t)bt->count, 0x6200, ORIG_DS_PARA
+    };
+    if (orig_vm_call(g_vm, 0x0f33, 0x036e, aset, 5, NULL, NULL) != 0)
+        return -1;
+
+    patch_scene_callback_logger();
+
+    int n = 0;
+    uint16_t ho = orig_vm_ds16(g_vm, ORIG_SCENE_OFF + 2);
+    uint16_t hs = orig_vm_ds16(g_vm, ORIG_SCENE_OFF + 4);
+    while ((ho || hs) && n < 16) {
+        ptr_off[n] = ho;
+        ptr_seg[n] = hs;
+        n++;
+        uint32_t lin = (uint32_t)hs * 16u + ho;
+        ho = rd16(lin + 0x9c);
+        hs = rd16(lin + 0x9e);
+    }
+    *out_n = n;
+    return 0;
+}
+
+/* -------- reference retained-surface renderer using original VM state ----- */
+typedef struct { int left, top, right, bottom; } RefRect;
+
+static int ref_rect(uint32_t actor_lin, uint16_t base, RefRect *r)
+{
+    int top = rds16(actor_lin + base + 8);
+    int left = rds16(actor_lin + base + 0xa);
+    int bottom = rds16(actor_lin + base + 0xc);
+    int right = rds16(actor_lin + base + 0xe);
+    if (right < left || bottom < top) return 0;
+    r->left = left;
+    r->top = top;
+    r->right = right + 1;
+    r->bottom = bottom + 1;
+    return r->right > r->left && r->bottom > r->top;
+}
+
+static int ref_intersects(const RefRect *a, const RefRect *b)
+{
+    return a->left < b->right && b->left < a->right &&
+           a->top < b->bottom && b->top < a->bottom;
+}
+
+static void ref_clear_rect(uint8_t *surface, const RefRect *r)
+{
+    int l = r->left < 0 ? 0 : r->left;
+    int t = r->top < 0 ? 0 : r->top;
+    int rr = r->right > SCREEN_W ? SCREEN_W : r->right;
+    int bb = r->bottom > SCREEN_H ? SCREEN_H : r->bottom;
+    if (l >= rr || t >= bb) return;
+    for (int y = t; y < bb; y++)
+        memset(surface + y * SCREEN_W + l, 3, (size_t)(rr - l));
+}
+
+static void ref_blit_actor(uint8_t *surface, uint32_t actor_lin,
+                           const NmBtmp *bt)
+{
+    int frame = rds16(actor_lin + 0x64);
+    if (frame < 0 || frame >= bt->count) return;
+    const NmBtmpEntry *e = &bt->entries[frame];
+    const NmPcx *pcx = nm_get_pcx((int)e->id);
+    if (!pcx) return;
+    int ax = rds16(actor_lin + 6);
+    int ay = rds16(actor_lin + 4);
+    int sx = e->b, sy = e->a;
+    int w = (int)e->d - sx + 1;
+    int h = (int)e->c - sy + 1;
+    for (int y = 0; y < h; y++) {
+        int dy = ay + y, syp = sy + y;
+        if (dy < 0 || dy >= SCREEN_H || syp < 0 || syp >= pcx->h) continue;
+        for (int x = 0; x < w; x++) {
+            int dx = ax + x, sxp = sx + x;
+            if (dx < 0 || dx >= SCREEN_W || sxp < 0 || sxp >= pcx->w) continue;
+            surface[dy * SCREEN_W + dx] = pcx->pixels[syp * pcx->w + sxp];
+        }
+    }
+}
+
+static void ref_apply_tick(uint8_t *surface, const uint16_t *ptr_off,
+                           const uint16_t *ptr_seg, int n, const NmBtmp *bt)
+{
+    uint8_t temp[SCREEN_W * SCREEN_H];
+    for (int s = 0; s < n; s++) {
+        uint32_t lin = (uint32_t)ptr_seg[s] * 16u + ptr_off[s];
+        if (rd16(lin + 0) == 0) continue;
+        int prev_vis = rd16(lin + 0x32) != 0;
+        int cur_vis = rd16(lin + 2) != 0;
+        if (!prev_vis && !cur_vis) continue;
+        int moved = rds16(lin + 0x34) != rds16(lin + 4) ||
+                    rds16(lin + 0x36) != rds16(lin + 6);
+        RefRect pr, cr, dirty[2];
+        int hp = prev_vis && ref_rect(lin, 0x30, &pr);
+        int hc = cur_vis && ref_rect(lin, 0x00, &cr);
+        int nd = 0;
+        if (prev_vis && (!cur_vis || moved) && hp) dirty[nd++] = pr;
+        if (cur_vis && hc) dirty[nd++] = cr;
+        if (!nd) continue;
+        if (prev_vis && (!cur_vis || moved) && hp)
+            ref_clear_rect(surface, &pr);
+        if (cur_vis && hc) ref_clear_rect(surface, &cr);
+        memcpy(temp, surface, sizeof(temp));
+        for (int i = n - 1; i >= 0; i--) {
+            uint32_t alin = (uint32_t)ptr_seg[i] * 16u + ptr_off[i];
+            if (rd16(alin + 2) == 0 || rd16(alin + 0x96) != 0) continue;
+            RefRect ar;
+            if (!ref_rect(alin, 0, &ar)) continue;
+            int hits = 0;
+            for (int d = 0; d < nd; d++)
+                if (ref_intersects(&ar, &dirty[d])) { hits = 1; break; }
+            if (hits) ref_blit_actor(temp, alin, bt);
+        }
+        for (int d = 0; d < nd; d++) {
+            const RefRect *r = &dirty[d];
+            int l = r->left < 0 ? 0 : r->left;
+            int t = r->top < 0 ? 0 : r->top;
+            int rr = r->right > SCREEN_W ? SCREEN_W : r->right;
+            int bb = r->bottom > SCREEN_H ? SCREEN_H : r->bottom;
+            if (l >= rr || t >= bb) continue;
+            for (int y = t; y < bb; y++)
+                memcpy(surface + y * SCREEN_W + l,
+                       temp + y * SCREEN_W + l, (size_t)(rr - l));
+        }
+    }
+}
+
+/* Original scene0 callback tick numbers/values captured by test 1. */
+static int g_scene0_cb_tick[64];
+static uint16_t g_scene0_cb_val[64];
+static int g_scene0_cb_total;
+static int g_scene0_finish_tick;
+
+static void test_scene_vm_render_timing_audio(void)
+{
+    static const char *names[5] = {
+        "scene0", "scene1", "scene2", "scene3", "scene4"
+    };
+    for (int si = 0; si < 5; si++) {
+        g_case = names[si];
+        uint16_t poff[16], pseg[16];
+        int n = 0;
+        if (setup_orig_scene(si, poff, pseg, &n) != 0) {
+            g_failures++;
+            fprintf(stderr, "FAIL [%s] setup failed\n", g_case);
+            return;
+        }
+        check_i32("actor count", n, scene_order_counts[si]);
+
+        const NmBlob *sc = nm_get_scpt(scene_scripts[si]);
+        const NmBtmp *bt = nm_get_btmp(scene_images[si]);
+        SceneScript cs;
+        scene_init(&cs);
+        if (!scene_load(&cs, sc->data, sc->len, scene_orders[si],
+                        scene_order_counts[si])) {
+            g_failures++;
+            fprintf(stderr, "FAIL [%s] C scene_load failed\n", g_case);
+            return;
+        }
+        cs.frame_count = bt->count;
+
+        /* C renderer ground-truth surface. */
+        scene_reset_surface();
+        g_scene_active = 1;
+        g_scene_phase = SCENE_PLAY;
+        g_scene_image = scene_images[si];
+        uint8_t *ref = (uint8_t *)malloc(SCREEN_W * SCREEN_H);
+        if (!ref) { g_failures++; return; }
+        memset(ref, 3, SCREEN_W * SCREEN_H);
+
+        int orig_done = -1, c_done = -1;
+        uint16_t prev_log = 0;
+        int cb_total = 0;
+        for (int t = 0; t < 2000; t++) {
+            prev_log = orig_vm_ds16(g_vm, ORIG_CALLBACK_LOG_COUNT);
+            uint16_t at[2] = { ORIG_SCENE_OFF, ORIG_DS_PARA };
+            if (orig_vm_call(g_vm, 0x0626, 0x004b, at, 2, NULL, NULL) != 0) {
+                g_failures++;
+                fprintf(stderr, "FAIL [%s] original tick failed at %d\n",
+                        g_case, t + 1);
+                free(ref);
+                return;
+            }
+            scene_tick(&cs);
+            uint16_t new_log = orig_vm_ds16(g_vm, ORIG_CALLBACK_LOG_COUNT);
+            int ncb = (int)new_log - (int)prev_log;
+            check_i32("callback count", cs.callback_count, ncb);
+            for (int k = 0; k < ncb; k++) {
+                uint16_t oval = orig_vm_ds16(g_vm,
+                    (uint16_t)(ORIG_CALLBACK_LOG_DATA + (prev_log + k) * 2));
+                check_u32("callback event", (uint16_t)cs.callbacks[k], oval);
+                cb_total++;
+                if (si == 0 && g_scene0_cb_total < 64) {
+                    g_scene0_cb_tick[g_scene0_cb_total] = t + 1;
+                    g_scene0_cb_val[g_scene0_cb_total] = oval;
+                    g_scene0_cb_total++;
+                }
+            }
+
+            /* Actor state comparison: linked-list membership + fields. */
+            uint16_t coff[16], cseg[16];
+            int cn = 0;
+            uint16_t ho = orig_vm_ds16(g_vm, ORIG_SCENE_OFF + 2);
+            uint16_t hs = orig_vm_ds16(g_vm, ORIG_SCENE_OFF + 4);
+            while ((ho || hs) && cn < 16) {
+                coff[cn] = ho; cseg[cn] = hs; cn++;
+                uint32_t lin = (uint32_t)hs * 16u + ho;
+                ho = rd16(lin + 0x9c);
+                hs = rd16(lin + 0x9e);
+            }
+            int live_a = 0;
+            for (int k = 0; k < n; k++)
+                if (!cs.actors[k].ended) live_a++;
+            check_i32("live actor count", cn, live_a);
+            for (int k = 0; k < cn; k++) {
+                int slot = -1;
+                for (int j = 0; j < n; j++)
+                    if (poff[j] == coff[k] && pseg[j] == cseg[k]) { slot = j; break; }
+                if (slot < 0) { g_failures++; break; }
+                uint32_t lin = (uint32_t)cseg[k] * 16u + coff[k];
+                SceneActor *ca = &cs.actors[slot];
+                check_i32("visible", ca->visible, rd16(lin + 2) != 0);
+                check_i32("x", ca->x, rds16(lin + 6));
+                check_i32("y", ca->y, rds16(lin + 4));
+                check_i32("frame", ca->frame, rds16(lin + 0x64));
+                check_i32("layer", ca->layer, rds16(lin + 0x30));
+            }
+
+            /* Update both C and reference retained surfaces. */
+            if (cs.valid) scene_apply_paint_events(&cs, scene_images[si]);
+            ref_apply_tick(ref, poff, pseg, n, bt);
+            game_draw();
+            if (memcmp(g_fb, ref, SCREEN_W * SCREEN_H) != 0) {
+                g_failures++;
+                int first = 0;
+                while (first < SCREEN_W * SCREEN_H && g_fb[first] == ref[first])
+                    first++;
+                fprintf(stderr,
+                    "FAIL [%s] rendered frame mismatch at tick %d, pixel %d "
+                    "(x=%d y=%d) C=%u ref=%u\n",
+                    g_case, t + 1, first, first % SCREEN_W, first / SCREEN_W,
+                    g_fb[first], ref[first]);
+                free(ref);
+                return;
+            }
+
+            if (cn == 0 && orig_done < 0) orig_done = t + 1;
+            if (cs.finished && c_done < 0) c_done = t + 1;
+            if (orig_done >= 0 && c_done >= 0) break;
+        }
+        check_i32("scene finish tick", c_done, orig_done);
+        if (si == 0) g_scene0_finish_tick = orig_done;
+        printf("%s: finish=%d callbacks=%d rendered frames match\n",
+               names[si], orig_done, cb_total);
+        scene_free(&cs);
+        free(ref);
+    }
+    g_scene_active = 0;
+    g_scene_phase = SCENE_IDLE;
+}
+
+/* -------- original setup/teardown timing and audio sequence test -------- */
+#define LOG_COUNT_OFF 0x6ffe
+#define LOG_BUF_OFF   0x7000
+#define LOG_EVENT_STRIDE 8
+
+static void install_log_stub(uint16_t seg, uint16_t off, uint16_t marker,
+                             int nargs, int return_far_zero,
+                             uint16_t ret_ax, uint16_t ret_dx)
+{
+    uint8_t code[96];
+    int p = 0;
+    code[p++] = 0x55;             /* push bp */
+    code[p++] = 0x89; code[p++] = 0xE5; /* mov bp,sp */
+    code[p++] = 0x53;             /* push bx */
+    code[p++] = 0x8B; code[p++] = 0x1E;
+    code[p++] = LOG_COUNT_OFF & 0xff; code[p++] = LOG_COUNT_OFF >> 8;
+    /* shl bx,3 */
+    code[p++] = 0xC1; code[p++] = 0xE3; code[p++] = 0x03;
+    /* mov word [bx+LOG_BUF_OFF], marker */
+    code[p++] = 0xC7; code[p++] = 0x87;
+    code[p++] = LOG_BUF_OFF & 0xff; code[p++] = LOG_BUF_OFF >> 8;
+    code[p++] = marker & 0xff; code[p++] = marker >> 8;
+    for (int i = 0; i < nargs && p < 84; i++) {
+        /* mov ax,[bp+6+2*i] -> 8B 46 imm8 */
+        code[p++] = 0x8B; code[p++] = 0x46;
+        code[p++] = (uint8_t)(6 + 2 * i);
+        /* mov [bx+LOG_BUF_OFF+2+2*i], ax -> 89 87 off16 */
+        uint16_t out = (uint16_t)(LOG_BUF_OFF + 2 + 2 * i);
+        code[p++] = 0x89; code[p++] = 0x87;
+        code[p++] = out & 0xff; code[p++] = out >> 8;
+    }
+    /* inc word [LOG_COUNT_OFF] */
+    code[p++] = 0xFF; code[p++] = 0x06;
+    code[p++] = LOG_COUNT_OFF & 0xff; code[p++] = LOG_COUNT_OFF >> 8;
+    (void)return_far_zero;
+    if (ret_ax != 0 || ret_dx != 0) {
+        code[p++] = 0xB8; code[p++] = ret_ax & 0xff; code[p++] = ret_ax >> 8;
+        code[p++] = 0xBA; code[p++] = ret_dx & 0xff; code[p++] = ret_dx >> 8;
+    }
+    code[p++] = 0x5B;             /* pop bx */
+    code[p++] = 0x5D;             /* pop bp */
+    code[p++] = 0xCB;             /* retf */
+    orig_vm_write(g_vm, (uint32_t)seg * 16u + off, code, (size_t)p);
+}
+
+static uint16_t log_event_marker(int idx)
+{
+    return orig_vm_ds16(g_vm, (uint16_t)(LOG_BUF_OFF + idx * LOG_EVENT_STRIDE));
+}
+static uint16_t log_event_arg(int idx, int arg)
+{
+    return orig_vm_ds16(g_vm, (uint16_t)(LOG_BUF_OFF + idx * LOG_EVENT_STRIDE +
+                                         2 + arg * 2));
+}
+
+static int log_find(uint16_t marker, int start, uint16_t *arg1, uint16_t *arg2)
+{
+    int count = orig_vm_ds16(g_vm, LOG_COUNT_OFF);
+    for (int i = start; i < count; i++) {
+        if (log_event_marker(i) == marker) {
+            if (arg1) *arg1 = log_event_arg(i, 0);
+            if (arg2) *arg2 = log_event_arg(i, 1);
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void test_cutscene_setup_teardown_timing_audio(void)
+{
+    g_case = "setup_teardown";
+    /* Markers:
+       1 = sound_stop (0x10d2:0)
+       2 = wait ticks (0x10d2:0x223)
+       3 = resource op (0x15d2:0x2f9) in setup/bank load
+       4 = resource op (0x15d2:0x66f) in teardown/unload
+       5 = wait50 event-pump (0xa7e:0x945) */
+    for (int si = 0; si < 5; si++) {
+        zero_guest_data();
+        const NmBlob *sc = nm_get_scpt(scene_scripts[si]);
+        const NmBtmp *bt = nm_get_btmp(scene_images[si]);
+        orig_vm_write(g_vm, (uint32_t)ORIG_SCRIPT_BASE * 16u, sc->data, sc->len);
+        uint8_t eb[64 * 12];
+        memset(eb, 0, sizeof(eb));
+        int ec = bt->count > 64 ? 64 : bt->count;
+        for (int i = 0; i < ec; i++) {
+            const NmBtmpEntry *e = &bt->entries[i];
+            uint8_t *p = eb + i * 12;
+            p[0] = e->id & 0xff; p[1] = e->id >> 8;
+            p[2] = e->id >> 16; p[3] = e->id >> 24;
+            p[4] = e->a & 0xff; p[5] = e->a >> 8;
+            p[6] = e->b & 0xff; p[7] = e->b >> 8;
+            p[8] = e->c & 0xff; p[9] = e->c >> 8;
+            p[10] = e->d & 0xff; p[11] = e->d >> 8;
+        }
+        orig_vm_write(g_vm, (uint32_t)ORIG_IMAGE_BASE * 16u, eb, (size_t)ec * 12);
+        orig_vm_ds_write16(g_vm, LOG_COUNT_OFF, 0);
+        patch_far_ptr_ret(0x15d2, 0x5ad, 0, ORIG_IMAGE_BASE);
+        patch_far_ptr_ret(0x15d2, 0x2f9, 0, ORIG_SCRIPT_BASE);
+        /* Resource manager logging stubs. */
+        install_log_stub(0x15d2, 0x5ad, 0x103, 1, 1, 0, ORIG_IMAGE_BASE);
+        install_log_stub(0x15d2, 0x2f9, 0x103, 2, 1, 0, ORIG_SCRIPT_BASE);
+        install_log_stub(0x15d2, 0x66f, 0x104, 2, 0, 0, 0);
+        install_log_stub(0x15d2, 0x6d6, 0x104, 1, 0, 0, 0);
+        install_log_stub(0x10d2, 0x0000, 0x101, 0, 0, 0, 0);
+        install_log_stub(0x10d2, 0x0223, 0x102, 1, 0, 0, 0);
+        install_log_stub(0x0a7e, 0x0945, 0x105, 1, 0, 0, 0);
+        /* Wait: far target 0x10d2:0x223 physical is 0x10d20+0x223 = 0x10f43;
+           our helper writes at seg*16+off, correct. */
+        orig_vm_ds_write16(g_vm, ORIG_ALLOC_STATE, 0);
+        orig_vm_ds_write16(g_vm, ORIG_ALLOC_STATE + 2, ORIG_ACTOR_BASE);
+        static const uint8_t alloc_stub[] = {
+            0xa1, 0x00, 0x63, 0x8b, 0x16, 0x02, 0x63, 0x53,
+            0x8b, 0x1e, 0x00, 0x63, 0x81, 0xc3, 0xb0, 0x00,
+            0x89, 0x1e, 0x00, 0x63, 0x5b, 0xcb
+        };
+        orig_vm_write(g_vm, 0x259f0, alloc_stub, sizeof(alloc_stub));
+        /* ROI/sound init tables not touched; scene setup uses 0x5f84 mouse save/restore */
+        uint16_t ai[4] = { ORIG_SCENE_OFF, ORIG_DS_PARA, 0, 0 };
+        orig_vm_call(g_vm, 0x0626, 0, ai, 4, NULL, NULL);
+        uint16_t ord[13];
+        memcpy(ord, scene_orders[si], sizeof(ord));
+        orig_vm_ds_write(g_vm, 0x6200, ord, sizeof(ord));
+
+        orig_vm_ds_write16(g_vm, LOG_COUNT_OFF, 0);
+        uint16_t setup_arg = (uint16_t)si;
+        if (orig_vm_call(g_vm, 0x0f33, 0x000d, &setup_arg, 1, NULL, NULL) != 0) {
+            g_failures++;
+            fprintf(stderr, "FAIL [%s] original scene setup %d failed\n",
+                    g_case, si);
+            return;
+        }
+        int stop_i = log_find(0x101, 0, NULL, NULL);
+        int wait_i = log_find(0x102, stop_i + 1, NULL, NULL);
+        check_i32("sound stop before wait15", stop_i >= 0 && wait_i > stop_i, 1);
+        check_u32("original setup wait ticks",
+                  log_event_arg(wait_i, 0), 15);
+        int bank_load_i = -1;
+        int logn = orig_vm_ds16(g_vm, LOG_COUNT_OFF);
+        for (int li = wait_i + 1; li < logn; li++) {
+            if (log_event_marker(li) == 0x103 &&
+                log_event_arg(li, 0) == 6 &&
+                log_event_arg(li, 1) == 11 + si) {
+                bank_load_i = li;
+                break;
+            }
+        }
+        check_i32("original ADLI scene bank load", bank_load_i >= 0, 1);
+        check_u32("scene bank active flag after setup",
+                  orig_vm_ds8(g_vm, 0x138a), 1);
+
+        /* Now teardown 0xf33:0x85 with arg scene index. */
+        orig_vm_ds_write16(g_vm, LOG_COUNT_OFF, 0);
+        uint16_t td_arg = (uint16_t)si;
+        if (orig_vm_call(g_vm, 0x0f33, 0x0085, &td_arg, 1, NULL, NULL) != 0) {
+            g_failures++;
+            fprintf(stderr, "FAIL [%s] original scene teardown %d failed\n",
+                    g_case, si);
+            return;
+        }
+        int w50 = log_find(0x105, 0, NULL, NULL);
+        int stop2 = log_find(0x101, w50 + 1, NULL, NULL);
+        int w15 = log_find(0x102, stop2 + 1, NULL, NULL);
+        check_u32("original teardown wait50", log_event_arg(w50, 0), 50);
+        check_u32("original teardown wait15", log_event_arg(w15, 0), 15);
+        check_i32("teardown order wait50<stop<wait15",
+                  w50 >= 0 && stop2 > w50 && w15 > stop2, 1);
+        int bank_unload_i = -1;
+        logn = orig_vm_ds16(g_vm, LOG_COUNT_OFF);
+        for (int li = w15 + 1; li < logn; li++) {
+            if (log_event_marker(li) == 0x104 &&
+                log_event_arg(li, 0) == 6 &&
+                log_event_arg(li, 1) == 11 + si) {
+                bank_unload_i = li;
+                break;
+            }
+        }
+        check_i32("original ADLI scene bank unload", bank_unload_i >= 0, 1);
+        check_u32("scene bank active flag after teardown",
+                  orig_vm_ds8(g_vm, 0x138a), 0);
+    }
+
+    /* C-side audio bank setup/teardown and timing constants. */
+    g_case = "c_timing_audio";
+    check_i32("15 original ticks at 60Hz", orig_ticks_to_60hz(15), 31);
+    check_i32("50 original ticks at 60Hz", orig_ticks_to_60hz(50), 103);
+    for (int si = 0; si < 5; si++) {
+        if (!load_scene_script(si)) { g_failures++; continue; }
+        check_i32("C ADLI scene bank", sound_get_adli_bank(), 11 + si);
+        check_i32("C scene bank active", sound_get_scene_bank_active(), 1);
+        check_i32("C scene image id", g_scene_image, 2013 + si * 2);
+        scene_free(&g_scene);
+        g_scene_active = 0;
+        g_scene_phase = SCENE_IDLE;
+        sound_set_scene_bank_active(0);
+    }
+
+    /* C game_update scene-tick cadence matches original 3-PIT-tick job and
+       delivers audio callbacks on the same script ticks. */
+    if (g_scene0_cb_total > 0) {
+        g_case = "c_scene_tick_timing";
+        cfg_set_defaults();
+        game_init_rng();
+        ui_init();
+        if (load_scene_script(0)) {
+            g_scene_phase = SCENE_PLAY;
+            g_scene_accum = 0.0;
+            g_scene_timer = 0;
+            const double step = 60.0 * 3.0 / ORIGINAL_TICKS_PER_SECOND;
+            int emitted = 0;
+            int total_ticks = 0;
+            for (int frame = 1; frame <= 4000; frame++) {
+                double before = g_scene_accum;
+                int phase_before = g_scene_phase;
+                game_update(1);
+                int ticked = g_scene_accum < before ||
+                             (phase_before == SCENE_PLAY &&
+                              g_scene_phase != SCENE_PLAY);
+                if (ticked) {
+                    total_ticks++;
+                    int expected_frame = (int)ceil(total_ticks * step - 1e-9);
+                    check_i32("scene tick frame", frame, expected_frame);
+                    int exp_count = 0;
+                    while (emitted + exp_count < g_scene0_cb_total &&
+                           g_scene0_cb_tick[emitted + exp_count] == total_ticks)
+                        exp_count++;
+                    check_i32("C tick callback count",
+                              g_scene.callback_count, exp_count);
+                    for (int k = 0; k < exp_count && k < g_scene.callback_count; k++)
+                        check_u32("C callback value",
+                                  g_scene.callbacks[k],
+                                  g_scene0_cb_val[emitted + k]);
+                    emitted += exp_count;
+                }
+                if (g_scene_phase != SCENE_PLAY) break;
+            }
+            check_i32("all original callbacks delivered", emitted,
+                      g_scene0_cb_total);
+            check_i32("C scene0 tick count", total_ticks,
+                      g_scene0_finish_tick);
+        }
+        scene_free(&g_scene);
+        g_scene_active = 0;
+    }
+}
+
+int main(int argc, char **argv)
+{
+    const char *exe = (argc > 1) ? argv[1] : NM_ORIGINAL_EXE;
+    g_vm = orig_vm_open(exe);
+    if (!g_vm) {
+        fprintf(stderr, "Unable to load original executable: %s\n", exe);
+        return 2;
+    }
+    test_scene_vm_render_timing_audio();
+    orig_vm_close(g_vm);
+    g_vm = orig_vm_open(exe);
+    if (!g_vm) {
+        fprintf(stderr, "Unable to reload original executable: %s\n", exe);
+        return 2;
+    }
+    test_cutscene_setup_teardown_timing_audio();
+    orig_vm_close(g_vm);
+    if (g_failures) {
+        fprintf(stderr, "%d/%d checks failed\n", g_failures, g_checks);
+        return 1;
+    }
+    printf("cutscene tests ok: %d checks matched original binary\n", g_checks);
+    return 0;
+}

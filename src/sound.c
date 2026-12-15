@@ -948,6 +948,8 @@ void sound_set_adli_bank(int bank_id) {
 void sound_set_scene_bank_active(int active) {
     g_scene_bank_active = active ? 1 : 0;
 }
+int sound_get_adli_bank(void) { return g_adli_bank_id; }
+int sound_get_scene_bank_active(void) { return g_scene_bank_active; }
 
 static int g_driver_present(void) { return g_sound_driver_ok; }
 

@@ -38,4 +38,5 @@ void orig_vm_patch(OrigVm *vm, uint32_t linear, const uint8_t *bytes,
                    size_t len);
 void orig_vm_patch_retf(OrigVm *vm, uint16_t seg, uint16_t off);
 
+
 #endif

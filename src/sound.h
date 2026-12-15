@@ -29,6 +29,8 @@ void sound_set_adli_bank(int bank_id);
 void sound_set_scene_bank_active(int active);
 /* Alt+P device switch (original 0xd214 branch semantics). */
 void sound_toggle_speaker(void);
+int  sound_get_adli_bank(void);
+int  sound_get_scene_bank_active(void);
 
 /* Headless checks used by --selftest: decode streams 0..16 and verify the
    recovered event/write schedules. */

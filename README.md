@@ -21,8 +21,9 @@ The game starts fullscreen by default with aspect-correct scaling. Use
 
 ## Tests
 
-Gameplay unit tests run the original DOS code under Unicorn and compare the
-results with the C port (requires the Unicorn development library):
+Gameplay and cutscene unit tests run the original DOS code under Unicorn and
+compare the results with the C port (requires the Unicorn development
+library):
 
 ```sh
 cmake --build build -j
