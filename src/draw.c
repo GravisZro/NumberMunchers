@@ -126,10 +126,15 @@ void scene_apply_paint_events(const SceneScript *scene, int scene_image) {
         }
         for (int d = 0; d < nd; d++) {
             const SceneRect *r = &dirty[d];
-            int l = r->left < 0 ? 0 : r->left;
-            int t = r->top < 0 ? 0 : r->top;
-            int rr = r->right > SCREEN_W ? SCREEN_W : r->right;
-            int bb = r->bottom > SCREEN_H ? SCREEN_H : r->bottom;
+            int l = r->left;
+            int t = r->top;
+            int rr = r->right;
+            int bb = r->bottom;
+            if (l < 0) l = 0; else if (l > SCREEN_W) l = SCREEN_W;
+            if (t < 0) t = 0; else if (t > SCREEN_H) t = SCREEN_H;
+            if (rr < 0) rr = 0; else if (rr > SCREEN_W) rr = SCREEN_W;
+            if (bb < 0) bb = 0; else if (bb > SCREEN_H) bb = SCREEN_H;
+            if (l >= rr || t >= bb) continue;
             for (int y = t; y < bb; y++)
                 memcpy(g_scene_surface + y * SCREEN_W + l,
                        g_scene_temp + y * SCREEN_W + l, (size_t)(rr - l));
