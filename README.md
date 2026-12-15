@@ -1,7 +1,8 @@
 # Number Munchers (MECC, 1990) – assembly-driven C/SDL2 reconstruction
 
 A 1:1 reconstruction of MECC's 1990 DOS *Number Munchers* built from the
-original executable and resource files in `original/`.
+original executable and resource files in `original/`, based on the game from
+<https://archive.org/details/NUMBER_VGA>.
 
 ## Approach
 
