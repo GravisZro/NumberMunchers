@@ -75,8 +75,11 @@ port:
 - **Board state/rendering**: eaten-cell blackout, `flags &= 0x40` cleanup,
   direct lives frame index, info sprite board clipping, quit-prompt text and
   any-non-Y-cancel semantics.
-- **Scene VM**: opcode `0x00` no-op, frame wrap on ops 4/5/6, layer-ordered
-  painting, baked-actor compositing and original scene tick rate.
+- **Scene VM**: opcode `0x00` no-op, frame wrap on ops 4/5/6, original
+  retained-surface paint order (reverse script thread order; opcode `0x0c`'s
+  `actor+0x30` value is never read by the original painter), opcode `0x0e`
+  leaves the actor stamped in the surface without a persistent bake list, and
+  original scene tick rate.
 - **Joystick**: SDL joystick attach detection, axis captures and midpoint
   calibration thresholds persisted at cfg `0x86/0x88/0x8a/0x8c`, calibration
   semantics/flags and directional/button polling with repeat.

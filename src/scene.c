@@ -35,20 +35,12 @@ static void push_callback(SceneScript *s, uint16_t v) {
     if (grow_callbacks(s, s->callback_count + 1))
         s->callbacks[s->callback_count++] = v;
 }
-static void bake_actor(SceneScript *s, const SceneActor *a) {
-    if (!grow_actors(&s->baked, &s->baked_cap, s->baked_count + 1)) return;
-    SceneActor b = *a;
-    b.ended = 0;
-    s->baked[s->baked_count++] = b;
-}
-
 void scene_init(SceneScript *s) {
     memset(s, 0, sizeof(*s));
 }
 
 void scene_free(SceneScript *s) {
     free(s->actors);
-    free(s->baked);
     free(s->callbacks);
     memset(s, 0, sizeof(*s));
 }
@@ -56,7 +48,7 @@ void scene_free(SceneScript *s) {
 int scene_load(SceneScript *s, const uint8_t *data, size_t size,
                const uint16_t *thread_order, int order_count) {
     if (!s) return 0;
-    free(s->actors); free(s->baked); free(s->callbacks);
+    free(s->actors); free(s->callbacks);
     memset(s, 0, sizeof(*s));
     s->script = data;
     s->script_size = size;
@@ -218,12 +210,13 @@ static int execute_thread(SceneScript *s, SceneThread *t) {
             t->position += len;
             break;
         case 0x0e:
+            /* 0x6da3: clear both current and previous visible flags. Rather
+               than erasing its rectangle, the actor is simply left stamped in
+               the retained scene surface exactly like the original. */
             if (len != 2) return 0;
-            if (t->actor.visible) bake_actor(s, &t->actor);
             t->previous_actor.visible = 0;
             t->actor.visible = 0;
             t->dirty = 1;
-            t->detached = 1;
             t->position += len;
             break;
         case 0xfe:
@@ -250,7 +243,6 @@ void scene_tick(SceneScript *s) {
         SceneThread *t = &s->threads[i];
         t->previous_actor = t->actor;
         t->dirty = 0;
-        t->detached = 0;
         if (!t->actor.ended) {
             int run = 1;
             if (t->wait_ticks > 0) {
@@ -269,24 +261,15 @@ void scene_tick(SceneScript *s) {
             ev->previous_actor = t->previous_actor;
             ev->actor = t->actor;
             ev->dirty = t->dirty;
-            ev->detached = t->detached;
         }
         if (!s->valid) break;
     }
     for (int i = 0; i < s->thread_count; i++) {
         s->actors[i] = s->threads[i].actor;
     }
-    /* Layer ordering (opcode 0x0c): stable ascending layer, lower layers
-       painted first. */
-    for (int i = 1; i < s->thread_count; i++) {
-        SceneActor key = s->actors[i];
-        int j = i - 1;
-        while (j >= 0 && s->actors[j].layer > key.layer) {
-            s->actors[j + 1] = s->actors[j];
-            j--;
-        }
-        s->actors[j + 1] = key;
-    }
+    /* Opcode 0x0c stores actor+0x30, but the original scene painter never
+       reads it; keep script thread order (the linked-list draw order is the
+       reverse of this array). */
     s->actor_count = s->thread_count;
     s->finished = s->valid && s->thread_count > 0;
     for (int i = 0; i < s->thread_count; i++)

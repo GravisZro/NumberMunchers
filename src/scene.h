@@ -17,7 +17,6 @@ typedef struct {
     SceneActor previous_actor;
     size_t position;
     int dirty;
-    int detached;
     int wait_ticks;
     int movement_step;
     int movement_steps;
@@ -33,14 +32,11 @@ typedef struct {
     SceneActor previous_actor;
     SceneActor actor;
     int dirty;
-    int detached;
 } ScenePaintEvent;
 
 typedef struct {
     SceneActor *actors;
     int actor_count, actor_cap;
-    SceneActor *baked;
-    int baked_count, baked_cap;
     uint16_t *callbacks;
     int callback_count, callback_cap;
     ScenePaintEvent events[16];

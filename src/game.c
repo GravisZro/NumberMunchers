@@ -1897,19 +1897,9 @@ static void scene_apply_paint_events(void) {
         if (cur_vis && have_cr)
             scene_clear_rect(g_scene_surface, &cr);
         memcpy(g_scene_temp, g_scene_surface, sizeof(g_scene_surface));
-        /* Baked pieces (opcode 0x0e) are flattened background; active actors
-           are painted afterwards in ascending layer order. */
-        for (int i = 0; i < g_scene.baked_count; i++) {
-            const SceneActor *a = &g_scene.baked[i];
-            if (!a->visible) continue;
-            SceneRect ar;
-            if (!scene_actor_rect(a, &ar)) continue;
-            int hits = 0;
-            for (int d = 0; d < nd; d++)
-                if (scene_rect_intersects(&ar, &dirty[d])) { hits = 1; break; }
-            if (hits) scene_blit_actor(g_scene_temp, a);
-        }
-        for (int i = 0; i < g_scene.actor_count; i++) {
+        /* Original scene+6 list is traversed head (last-created thread) to
+           tail (first-created thread), opposite to the script thread order. */
+        for (int i = g_scene.actor_count - 1; i >= 0; i--) {
             const SceneActor *a = &g_scene.actors[i];
             if (!a->visible || a->ended) continue;
             SceneRect ar;
@@ -2560,6 +2550,10 @@ static void factor_example_10b8b(int n, int *f1, int *f2) {
 
 static void draw_game_modal(uint8_t white) {
     int base = g_attract_active ? 0x5d : 0x58; /* 93 vs 88 */
+    /* 0x10582 / 0x109e3: clear the explanation-window rectangle (21,87)-(307,115)
+       before drawing the modal text. */
+    gfx_fill_rect(21, 87, 307, 115, 0);
+    gfx_rect(21, 87, 307, 115, white);
     if (g_msg_kind == 1) {
         static const char *excl[5] = {"Yikes", "Oops", "Aargh", "Oh, Oh", "Rats"};
         int ei = g_msg_excl;
