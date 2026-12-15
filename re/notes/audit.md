@@ -52,6 +52,46 @@ behavior in the disassembly has a 1:1 C equivalent**.  The material gaps are:
 Hall-of-Fame insertion, sound decoding and demo entry/exit; it does not cover
 the gaps above.
 
+## Remediation status
+
+The functional/gameplay/UI gaps listed above have been implemented in the C
+port:
+
+- **Transitions/cutscenes**: added snapshot/wipe transition overlay
+  (`gfx.c`) used for UI state changes and board entry; cutscene action now
+  performs cyan wipe, 15 PIT-tick hold, scene load, palette-entry-0 white,
+  reverse white wipe, 10 ms pre-music delay, ~9.7125 Hz scene ticking,
+  50-tick interruptible teardown hold, sound stop, 15-tick wait and scene-bank
+  unload; cutscene key-skip removed.
+- **Sound scene bank**: `0x10d20`-style `[0x138a]+3` routing implemented for
+  all ordinary events from the active ADLI scene bank; scene callbacks use it
+  instead of manually adding 3.
+- **Cell generation/logic**: fixed prime decoy index range, relation RNG
+  condition, Challenge single selection in `next_level`, unbounded generation
+  loop, and removed config clamping/filling.
+- **Explanation/eaten modals**: restored prime prefix/example factorization,
+  expression/result modal formatting, two-line eaten modal, normal/demo
+  coordinates, and original prompt text/centering.
+- **Board state/rendering**: eaten-cell blackout, `flags &= 0x40` cleanup,
+  direct lives frame index, info sprite board clipping, quit-prompt text and
+  any-non-Y-cancel semantics.
+- **Scene VM**: opcode `0x00` no-op, frame wrap on ops 4/5/6, layer-ordered
+  painting, baked-actor compositing and original scene tick rate.
+- **Joystick**: SDL joystick attach detection, axis captures and midpoint
+  calibration thresholds persisted at cfg `0x86/0x88/0x8a/0x8c`, calibration
+  semantics/flags and directional/button polling with repeat.
+- **Mouse**: SDL mouse events mapped to UI widgets/screens and to the original
+  board cell -> negative-key injection path (`0x137d6`).
+- **UI**: Set Content working copy with Enter accept/save, Escape revert, full
+  Modify Range and max-multiplier numeric dialogs, operation-mask editor, F1
+  help pages, text-box flag `0x20`; Hall-of-Fame new-entry highlight and
+  `wait_space` handling; config save-failure dialog; startup CPU-speed
+  detection path (12/10 vs 8/6 px); removed non-original `L` key alias.
+
+Platform-library replacements remain intentional: DOS copy-protection/disk/EMS
+and product-registration screens, PCX Toolkit low-level drivers/font/EMS
+routines, Turbo C runtime/math/stdio, and non-VGA CGA/EGA fallback asset paths.
+
 ## Module-by-module audit
 
 ### Game-specific and MECC UI modules

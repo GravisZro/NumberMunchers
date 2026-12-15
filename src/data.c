@@ -82,6 +82,9 @@ int cfg_load_file(void) {
     if (n != CFG_SIZE) return 0;
     if (memcmp(buf, "MECC", 4) != 0) return 0;
     memcpy(g_cfg, buf, CFG_SIZE);
+    /* 0xc23b: the persisted config stores only enabled bit 0 at 0x52;
+       calibrated state is inferred from nonzero threshold word 0x86. */
+    g_cfg[0x52] &= (uint8_t)~0x02;
     return 1;
 }
 

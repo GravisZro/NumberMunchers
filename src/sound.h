@@ -25,6 +25,8 @@ void sound_stop_all(void);
 void sound_play_adli(int bank_id, int stream);
 /* Select the loaded scene sound bank used by the music-class 0xA6 event. */
 void sound_set_adli_bank(int bank_id);
+/* Set/clear original DS:138a (scene bank active, ordinary events shift +3). */
+void sound_set_scene_bank_active(int active);
 /* Alt+P device switch (original 0xd214 branch semantics). */
 void sound_toggle_speaker(void);
 

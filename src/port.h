@@ -7,7 +7,7 @@
 
 /* Special keys (printable ASCII keys use their ASCII code) */
 enum {
-    K_UP = 0x100, K_DOWN, K_LEFT, K_RIGHT, K_BACKSPACE = 8,
+    K_UP = 0x100, K_DOWN, K_LEFT, K_RIGHT, K_F1, K_BACKSPACE = 8,
     K_TAB = 9, K_ENTER = 13, K_ESC = 27, K_SPACE = 32
 };
 
@@ -75,6 +75,14 @@ void ui_draw(void);
 void ui_key(int key);
 void ui_text_input(const char *s);
 void ui_update(double dt);
+void ui_mouse_click(int x, int y);
+int  ui_poll_joystick(void);
+
+/* Hardware input bridge implemented in main.c (SDL2). */
+int  nm_joy_present(void);
+void nm_joy_axes(int *x, int *y);
+int  nm_joy_button(int b);
+int  nm_mouse_take_click(int *x, int *y);
 void ui_draw_attract_hall(int mode);
 void ui_draw_attract_splash(void);
 
@@ -163,6 +171,7 @@ int  game_attract_wants_score(void);
 void game_update(int ticks); /* fixed 60Hz ticks */
 void game_draw(void);
 void game_key(int key);
+void game_mouse_click(int x, int y);
 #ifdef NM_DEBUG_CUTSCENES
 void game_debug_start_cutscene(int scene_index);
 int  game_debug_scene_active(void);

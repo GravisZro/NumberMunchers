@@ -20,8 +20,10 @@ int g_music_enabled = 1;
 int g_speaker_effects = 0;
 int g_sound_driver_ok = 1;
 
-/* Currently loaded scene sound bank (original 0x0F4B3 / 0x0F4FD load). */
+/* Currently loaded scene sound bank and DS:138a flag
+   (original 0x0F4B3 / 0x0F4FD load/unload). */
 static int g_adli_bank_id = 0;
+static int g_scene_bank_active = 0;
 
 /* ------------------------------------------------------------------ */
 /* MECC GSND/PSND/ADLI bytecode decoder (sequencer in module 0x00000) */
@@ -939,6 +941,10 @@ void sound_set_adli_bank(int bank_id) {
     g_adli_bank_id = bank_id;
 }
 
+void sound_set_scene_bank_active(int active) {
+    g_scene_bank_active = active ? 1 : 0;
+}
+
 static int g_driver_present(void) { return g_sound_driver_ok; }
 
 void sound_init(void) {
@@ -1056,6 +1062,13 @@ void sound_event(int id) {
             SDL_UnlockAudioDevice(g_dev);
             sound_free(&snd);
         }
+        return;
+    }
+    /* 0x10d2b: while DS:138a is set (scene sound bank loaded), ordinary
+       sound events are shifted by +3 and played from the active scene
+       ADLI/PSND bank instead of GSND. */
+    if (g_scene_bank_active) {
+        sound_play_adli(g_adli_bank_id, id + 3);
         return;
     }
     play_effect_stream((uint8_t)id, 0, 0);

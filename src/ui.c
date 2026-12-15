@@ -45,6 +45,25 @@ static char g_pw_old[11], g_pw_old_hint[51];
 static char g_pw_attempt[11];
 static int g_pw_rejected = 0;
 static int g_cal_step = 0;
+static int g_cal_center_x, g_cal_center_y;
+static int g_cal_x_low, g_cal_x_high, g_cal_y_low, g_cal_y_high;
+static int g_joy_hold_key, g_joy_hold_ticks;
+static double g_ui_trans_accum = 0.0;
+static AppState g_last_draw_state = (AppState)-1;
+/* Set Content working copy/dialog state (0x1489c / 0x141e4 / 0x15228). */
+static uint8_t g_content_backup[CFG_SIZE];
+static int g_content_dialog;      /* 0=table, 1=range, 2=maxmult, 3=other ops, 4=help */
+static int g_content_substage;
+static char g_content_input[16];
+static int g_content_ops_row;
+static int g_content_ops_backup;
+static int g_content_old_val;
+static int g_content_range_lo_old, g_content_range_hi_old;
+static int g_content_error;
+static int g_hof_highlight = -1;
+static int g_hof_highlight_mode = -1;
+static int g_hall_wait_space = 0;
+static int g_cfg_save_error = 0;
 
 static const char *main_menu_items[5] = {
     " Play Number Munchers ", " Hall of Fame ", " Information ", " Options ", " Quit "
@@ -89,6 +108,10 @@ static void clear_screen_black(void) {
     gfx_clear(0);
 }
 
+static void ui_save_cfg(void) {
+    if (!cfg_save_file()) g_cfg_save_error = 1;
+}
+
 static void draw_outer_border(void) {
     /* 0x123f0: three nested outline rectangles */
     uint8_t c = ui_border();
@@ -114,10 +137,15 @@ static void draw_box_lines(int flags, int ytop, int xleft, int ybottom, int xrig
         draw_hline(xleft - 3, xright + 3, ybottom + 3, c);
     }
     if (flags & 0x10) {
-        /* vertical double lines (not used by main screens) */
+        /* left vertical double line */
         for (int y = ytop - 5; y <= ybottom + 5; y++) {
             gfx_putpixel(xleft - 5, y, c);
             gfx_putpixel(xleft - 3, y, c);
+        }
+    }
+    if (flags & 0x20) {
+        /* right vertical double line (0xa8de flag 0x20) */
+        for (int y = ytop - 5; y <= ybottom + 5; y++) {
             gfx_putpixel(xright + 5, y, c);
             gfx_putpixel(xright + 3, y, c);
         }
@@ -241,6 +269,16 @@ void ui_enter_menu(void) {
 /* Original title-menu idle timeout: 30 seconds without input enters the
    auto-playing attract/demo mode (main-screen action 2 / 0x89ad). */
 void ui_update(double dt) {
+    if (g_state == ST_OPT_CALIBRATE && g_cal_step == 0 && nm_joy_present())
+        g_cal_step = 1;
+    if (g_state != ST_GAME) {
+        if (dt > 0.0) g_ui_trans_accum += dt * 60.0;
+        if (g_ui_trans_accum >= 1.0) {
+            int t = (int)g_ui_trans_accum;
+            g_ui_trans_accum -= t;
+            gfx_transition_advance_ticks(t);
+        }
+    }
     if (g_state == ST_VERSION) {
         if (g_version_anim_step < VERSION_ANIM_STEPS - 1) {
             if (dt > 0.0) g_version_anim_accum += dt;
@@ -287,8 +325,8 @@ void ui_enter_hof_select(void) {
 }
 
 void ui_enter_hall(int mode, int wait_space) {
-    (void)wait_space;
     g_hof_sel = mode;
+    g_hall_wait_space = wait_space;
     g_state = ST_HALL;
 }
 
@@ -315,8 +353,13 @@ void ui_enter_option_difficulty(void) {
 }
 
 void ui_enter_option_content(void) {
+    memcpy(g_content_backup, g_cfg, CFG_SIZE);
     g_content_row = 0;
     g_content_col = 0;
+    g_content_dialog = 0;
+    g_content_substage = 0;
+    g_content_input[0] = 0;
+    g_content_error = 0;
     g_state = ST_OPT_CONTENT;
 }
 
@@ -345,6 +388,8 @@ void ui_enter_option_password_prompt(void) {
 
 void ui_enter_option_calibrate(void) {
     g_cal_step = 0;
+    g_cal_center_x = g_cal_center_y = 512;
+    g_cal_x_low = g_cal_x_high = g_cal_y_low = g_cal_y_high = 0;
     g_state = ST_OPT_CALIBRATE;
 }
 
@@ -472,17 +517,21 @@ static void draw_hall_mode(int mode, int attract) {
     } else {
         for (int i = 0; i < count; i++) {
             int y = 97 + i * 9;
+            int hi = (!attract && mode == g_hof_highlight_mode &&
+                      i == g_hof_highlight);
+            uint8_t tc = hi ? 3 : 0;
+            if (hi) gfx_fill_rect(52, y - 1, 267, y + 8, 0);
             char rank[8];
             snprintf(rank, sizeof(rank), "%d", i + 1);
             int rw = (int)strlen(rank) * 8;
-            gfx_draw_text(57 - rw, y, rank, 0, 8);
-            gfx_draw_text(57, y, ". ", 0, 8);
-            gfx_draw_text(73, y, list[i].name, 0, 8);
+            gfx_draw_text(57 - rw, y, rank, tc, 8);
+            gfx_draw_text(57, y, ". ", tc, 8);
+            gfx_draw_text(73, y, list[i].name, tc, 8);
             char score[32];
             if (list[i].score >= 1000000u) strcpy(score, "Perfect");
             else snprintf(score, sizeof(score), "%u", list[i].score);
             int sw = (int)strlen(score) * 8;
-            gfx_draw_text(319 - 57 - sw, y, score, 0, 8);
+            gfx_draw_text(319 - 57 - sw, y, score, tc, 8);
         }
     }
     /* footer at y=185 centered: demo uses any-key prompt, browser uses Space */
@@ -526,7 +575,21 @@ static void draw_info(void) {
         if (y < 0 || x < 0) continue;
         int sheet = 0x3ee + i;
         int frame = 15; /* original 0x120d2 sets frame 0xf */
-        gfx_draw_btmp_frame(sheet, frame, x + 4, y + 1, x + 44, y + 29);
+        const NmBtmp *bt = nm_get_btmp(sheet);
+        if (!bt || frame >= bt->count) continue;
+        const NmBtmpEntry *ent = &bt->entries[frame];
+        const NmPcx *pcx = nm_get_pcx((int)ent->id);
+        if (!pcx) continue;
+        int sx = ent->b, sy = ent->a;
+        int left = x + 4, top = y + 1, right = x + 44, bottom = y + 29;
+        /* 0x120d2 -> 0x11f26 clips entity draws to the board rect. */
+        if (left <= 0x14) { sx += 0x14 - left + 1; left = 0x15; }
+        else if (top < 0x1a) { sy += 0x1a - top + 1; top = 0x1b; }
+        else if (right > 0x134) right = 0x135;
+        else if (bottom > 0xb0) bottom = 0xb1;
+        if (left >= right || top >= bottom) continue;
+        gfx_blit_pcx_region(pcx, sx, sy, left, top,
+                            right - left + 1, bottom - top + 1);
     }
     gfx_draw_text(50, 191, "Press Space Bar to continue.", ui_fg(), 8);
 }
@@ -599,7 +662,144 @@ static void draw_field_value(int x, int y, const char *txt, int selected) {
     }
 }
 
+static const char *content_row_name(int r) {
+    static const char *names[6] = {
+        "Multiples", "Factors", "Primes", "Equality", "Inequality", "Challenge"
+    };
+    return names[r];
+}
+
+static void draw_content_range_dialog(void) {
+    int r = g_content_row;
+    int lo = cfg_get_word(0x34 + r * 2);
+    int hi = cfg_get_word(0x3e + r * 2);
+    gfx_clear(0);
+    draw_text_box(0x48, 0, 3, 0, 3, "Modify Range:");
+    char buf[128];
+    gfx_draw_text(5, 29, "Allowable range:", ui_fg(), 8);
+    gfx_draw_text(5 + 16 * 8, 29, " 0 - 199", ui_fg(), 8);
+    snprintf(buf, sizeof(buf), "Current lower limit: %d", lo);
+    gfx_draw_text(5, 41, buf, ui_fg(), 8);
+    snprintf(buf, sizeof(buf), "Current upper limit: %d", hi);
+    gfx_draw_text(5, 53, buf, ui_fg(), 8);
+    gfx_draw_text(5, 65, g_content_substage == 0 ?
+                  "Enter new lower limit:" : "Enter new upper limit:", ui_fg(), 8);
+    gfx_rect(5, 77, 70, 92, ui_fg());
+    gfx_draw_text(10, 81, g_content_input, ui_fg(), 8);
+    if (g_content_error) {
+        gfx_draw_text(5, 103, "The value entered", ui_fg(), 8);
+        gfx_draw_text(5, 113, "must be in this range.", ui_fg(), 8);
+    }
+    draw_text_box(0x04, 172, 3, 0, 3,
+        "Type number, then press Enter.\nEscape: Cancel changes\n");
+}
+
+static void draw_content_maxmult_dialog(void) {
+    gfx_clear(0);
+    draw_text_box(0x48, 0, 3, 0, 3, "Modify Other: Multiples");
+    int r = 0;
+    int lo = cfg_get_word(0x34 + r * 2);
+    int hi = cfg_get_word(0x3e + r * 2);
+    int maxm = cfg_get_word(0x48);
+    char buf[96];
+    snprintf(buf, sizeof(buf), "Current target range: %d - %d", lo, hi);
+    gfx_draw_text(5, 29, buf, ui_fg(), 8);
+    snprintf(buf, sizeof(buf), "Current max. multiplier: %d", maxm);
+    gfx_draw_text(5, 41, buf, ui_fg(), 8);
+    if (g_content_substage == 0) {
+        gfx_draw_text(5, 57, "Enter the max. multiplier:", ui_fg(), 8);
+        gfx_draw_text(5, 69, "(Allowable range: 3 - 50)", ui_fg(), 8);
+        gfx_rect(5, 83, 70, 98, ui_fg());
+        gfx_draw_text(10, 87, g_content_input, ui_fg(), 8);
+        if (g_content_error)
+            gfx_draw_text(5, 109, "The value entered must be in this range.",
+                          ui_fg(), 8);
+        draw_text_box(0x04, 172, 3, 0, 3,
+            "Type number, then press Enter.\nEscape: Set Content\n");
+    } else {
+        snprintf(buf, sizeof(buf), "New max. multiplier: %d",
+                 cfg_get_word(0x48));
+        gfx_draw_text(5, 59, buf, ui_fg(), 8);
+        draw_text_box(0x04, 172, 3, 0, 3,
+            "Press Enter to accept.\nEscape: Cancel change\n");
+    }
+}
+
+static void draw_content_ops_dialog(void) {
+    gfx_clear(0);
+    int r = g_content_row;
+    draw_text_box(0x48, 0, 3, 0, 3,
+                  r == 3 ? "Modify Other: Equality" :
+                           "Modify Other: Inequality");
+    gfx_draw_text(21, 33, "Operation", ui_fg(), 8);
+    gfx_draw_text(200, 33, "Use", ui_fg(), 8);
+    static const char *ops[4] = {
+        "Addition ( \x02 )", "Subtraction ( \x04 )",
+        "Multiplication ( \x06 )", "Division ( \x08 )"
+    };
+    int base = (r == 3) ? 0x4a : 0x4e;
+    for (int k = 0; k < 4; k++) {
+        int y = 49 + k * 16;
+        draw_field_value(5, y, ops[k], k == g_content_ops_row);
+        draw_field_value(200, y, cfg_get_byte(base + k) ? " on " : " off ",
+                         k == g_content_ops_row);
+    }
+    if (g_content_error)
+        gfx_draw_text(5, 125, "At least one operation must be selected.",
+                      ui_fg(), 8);
+    draw_text_box(0x04, 172, 3, 0, 3,
+        "Use Arrows to move, Space Bar to change.\n"
+        "Press Enter to accept changes.\nEscape: Cancel changes\n");
+}
+
+static void draw_content_help_dialog(void) {
+    gfx_clear(0);
+    draw_text_box(0x48, 0, 3, 0, 3, "Set Content Help");
+    const char *page = g_content_substage == 0 ?
+        "Use:  The games marked \"yes\" are       \n"
+        "currently available to use.  If more   \n"
+        "than one game is available, the player \n"
+        "is given a choice of games to play.    \n\n"
+        "Range:  Changing these values can limit\n"
+        "or expand the variety of numbers the   \n"
+        "player will see.                       \n"
+        :
+        "Sequence:  When sequence is \"in order,\"\n"
+        "the key value displayed at the top of  \n"
+        "the game screen will increment by one  \n"
+        "for each new game screen.  When set to \n"
+        "\"random,\" a new key value is randomly \n"
+        "selected within the target range.      \n\n"
+        "Other:  In Multiples, this column shows\n"
+        "which multiples of the key value are   \n"
+        "used.  In Equality and Inequality, this\n"
+        "column indicates which operations      \n"
+        "( \x02 \x04 \x06 \x08 ) will be used.              \n";
+    const char *p = page;
+    int y = 35;
+    while (*p) {
+        const char *e = strchr(p, '\n');
+        int n = e ? (int)(e - p) : (int)strlen(p);
+        char line[64];
+        if (n > 63) n = 63;
+        memcpy(line, p, (size_t)n);
+        line[n] = 0;
+        gfx_draw_text(25, y, line, ui_fg(), 8);
+        y += 10;
+        if (!e) break;
+        p = e + 1;
+    }
+    draw_text_box(0x04, 172, 3, 0, 3,
+        g_content_substage == 0 ?
+        "Press Space Bar to continue.\nEscape: Set Content\n" :
+        "Press Space Bar to continue.\nEscape: Set Content\n");
+}
+
 static void draw_option_content(void) {
+    if (g_content_dialog == 1) { draw_content_range_dialog(); return; }
+    if (g_content_dialog == 2) { draw_content_maxmult_dialog(); return; }
+    if (g_content_dialog == 3) { draw_content_ops_dialog(); return; }
+    if (g_content_dialog == 4) { draw_content_help_dialog(); return; }
     clear_screen_black();
     draw_text_box(0x48, 0, 3, 0, 3, "Set Content");
     gfx_draw_text(5, 25, "Current Difficulty:", ui_fg(), 8);
@@ -612,38 +812,29 @@ static void draw_option_content(void) {
     gfx_draw_text(128, 41, " Range ", ui_fg(), 8);
     gfx_draw_text(193, 41, "Sequence ", ui_fg(), 8);
     gfx_draw_text(263, 41, "Other", ui_fg(), 8);
-    static const char *row_names[6] = {
-        "Multiples", "Factors", "Primes", "Equality", "Inequality", "Challenge"
-    };
     for (int r = 0; r < 6; r++) {
         int y = 60 + r * 16;
-        gfx_draw_text(5, y, row_names[r], ui_fg(), 5);
+        gfx_draw_text(5, y, content_row_name(r), ui_fg(), 5);
         int use = cfg_get_byte(0x28 + r);
-        char usebuf[8];
-        snprintf(usebuf, sizeof(usebuf), "%s", use ? "yes" : "no");
-        draw_field_value(96, y, usebuf,
+        draw_field_value(96, y, use ? "yes" : "no",
                          r == g_content_row && g_content_col == 0);
         char rangebuf[32], seqbuf[16], otherbuf[16];
         int low = cfg_get_word(0x34 + r * 2);
         int high = cfg_get_word(0x3e + r * 2);
         int seq = cfg_get_byte(0x2e + r);
         if (r < 5) {
-            if (r == 2) {
-                snprintf(rangebuf, sizeof(rangebuf), "%d - %d", low, high);
-                snprintf(seqbuf, sizeof(seqbuf), "---");
-            } else {
-                snprintf(rangebuf, sizeof(rangebuf), "%d - %d", low, high);
-                snprintf(seqbuf, sizeof(seqbuf), "%s",
-                         seq == 1 ? "in order" : "random");
-            }
+            snprintf(rangebuf, sizeof(rangebuf), "%d - %d", low, high);
+            if (r == 2) snprintf(seqbuf, sizeof(seqbuf), "---");
+            else snprintf(seqbuf, sizeof(seqbuf), "%s",
+                          seq == 1 ? "in order" : "random");
         } else {
             strcpy(rangebuf, "---");
             strcpy(seqbuf, "---");
         }
         draw_field_value(128, y, rangebuf,
-                         r == g_content_row && (g_content_col == 1 || g_content_col == 2));
+                         r == g_content_row && g_content_col == 1);
         draw_field_value(193, y, seqbuf,
-                         r == g_content_row && g_content_col == 3);
+                         r == g_content_row && g_content_col == 2);
         otherbuf[0] = 0;
         if (r == 0) {
             snprintf(otherbuf, sizeof(otherbuf), "x %d", cfg_get_word(0x48));
@@ -658,7 +849,7 @@ static void draw_option_content(void) {
             strcpy(otherbuf, "---");
         }
         draw_field_value(263, y, otherbuf,
-                         r == g_content_row && g_content_col == 4);
+                         r == g_content_row && g_content_col == 3);
     }
     draw_text_box(0x04, 172, 3, 0, 3,
         "Use Arrows to move, Space Bar to change.\n"
@@ -776,6 +967,11 @@ void game_finish_to_ui(void) {
 }
 
 void ui_draw(void) {
+    if (g_last_draw_state != (AppState)-1 && g_last_draw_state != g_state &&
+        g_last_draw_state != ST_VERSION && g_state != ST_VERSION &&
+        g_last_draw_state != ST_GAME && g_state != ST_GAME) {
+        gfx_transition_begin_live(2, 12);
+    }
     if (g_state != ST_TITLE && g_state != ST_MENU && g_state != ST_HALL &&
         g_state != ST_GAME) {
         const NmPcx *menu = nm_get_pcx(0x1779);
@@ -801,6 +997,12 @@ void ui_draw(void) {
     case ST_NAME_ENTRY: draw_name_entry(); break;
     case ST_PLAY_AGAIN: draw_play_again(); break;
     }
+    if (gfx_transition_active()) gfx_transition_apply();
+    if (g_cfg_save_error) {
+        draw_text_box(0x40, 70, 3, 0, 3,
+            "Configuration file error.\n\nCould not save nm.cfg.\n\nPress a key.");
+    }
+    g_last_draw_state = g_state;
 }
 
 /* ---- input handling ---- */
@@ -824,81 +1026,189 @@ static void apply_difficulty_preset(int d) {
     }
 }
 
+static void content_input_key(int key, int max_digits) {
+    int n = (int)strlen(g_content_input);
+    if (key == K_BACKSPACE) {
+        if (n > 0) g_content_input[n - 1] = 0;
+        g_content_error = 0;
+        return;
+    }
+    if (key >= '0' && key <= '9') {
+        if (n < max_digits) {
+            g_content_input[n] = (char)key;
+            g_content_input[n + 1] = 0;
+            g_content_error = 0;
+        }
+    }
+}
+
+static void content_open_range(void) {
+    g_content_dialog = 1;
+    g_content_substage = 0;
+    g_content_input[0] = 0;
+    g_content_error = 0;
+    g_content_range_lo_old = cfg_get_word(0x34 + g_content_row * 2);
+    g_content_range_hi_old = cfg_get_word(0x3e + g_content_row * 2);
+}
+
+static void content_open_maxmult(void) {
+    g_content_dialog = 2;
+    g_content_substage = 0;
+    g_content_input[0] = 0;
+    g_content_error = 0;
+    g_content_old_val = cfg_get_word(0x48);
+}
+
+static void content_open_ops(void) {
+    int base = g_content_row == 3 ? 0x4a : 0x4e;
+    g_content_dialog = 3;
+    g_content_ops_row = 0;
+    g_content_error = 0;
+    g_content_ops_backup = 0;
+    for (int k = 0; k < 4; k++)
+        if (cfg_get_byte(base + k)) g_content_ops_backup |= (1 << k);
+}
+
 static void update_content_from_keys(int key) {
+    if (g_content_dialog == 1) { /* Modify Range */
+        int r = g_content_row;
+        int lo = cfg_get_word(0x34 + r * 2);
+        int hi = cfg_get_word(0x3e + r * 2);
+        if (key == K_ESC) {
+            cfg_set_word(0x34 + r * 2, g_content_range_lo_old);
+            cfg_set_word(0x3e + r * 2, g_content_range_hi_old);
+            g_content_dialog = 0;
+            return;
+        }
+        if (key == K_ENTER) {
+            int v = atoi(g_content_input);
+            int ok = 1;
+            if (g_content_substage == 0) {
+                if (g_content_input[0] == 0 || v < 0 || v > 199 || v > hi) ok = 0;
+                if (ok) {
+                    cfg_set_word(0x34 + r * 2, v);
+                    g_content_substage = 1;
+                    g_content_input[0] = 0;
+                    g_content_error = 0;
+                }
+            } else {
+                if (g_content_input[0] == 0 || v < 0 || v > 199 || v < lo) ok = 0;
+                if (ok) {
+                    cfg_set_word(0x3e + r * 2, v);
+                    g_content_dialog = 0;
+                    g_content_error = 0;
+                }
+            }
+            if (!ok) g_content_error = 1;
+            return;
+        }
+        content_input_key(key, 3);
+        return;
+    }
+    if (g_content_dialog == 2) { /* Modify Other: Multiples */
+        if (key == K_ESC) {
+            if (g_content_substage == 0)
+                cfg_set_word(0x48, g_content_old_val);
+            else
+                cfg_set_word(0x48, g_content_old_val);
+            g_content_dialog = 0;
+            return;
+        }
+        if (g_content_substage == 1) {
+            if (key == K_ENTER || key == K_SPACE) g_content_dialog = 0;
+            return;
+        }
+        if (key == K_ENTER) {
+            int v = atoi(g_content_input);
+            if (g_content_input[0] == 0 || v < 3 || v > 50) {
+                g_content_error = 1;
+            } else {
+                cfg_set_word(0x48, v);
+                g_content_substage = 1;
+                g_content_error = 0;
+            }
+            return;
+        }
+        content_input_key(key, 2);
+        return;
+    }
+    if (g_content_dialog == 3) { /* Modify Other: operations */
+        int base = g_content_row == 3 ? 0x4a : 0x4e;
+        if (key == K_ESC) {
+            for (int k = 0; k < 4; k++)
+                cfg_set_byte(base + k, (g_content_ops_backup >> k) & 1);
+            g_content_dialog = 0;
+            return;
+        }
+        if (key == K_UP) { g_content_ops_row = (g_content_ops_row + 3) & 3; return; }
+        if (key == K_DOWN) { g_content_ops_row = (g_content_ops_row + 1) & 3; return; }
+        if (key == K_SPACE || key == K_ENTER) {
+            int mask = 0;
+            for (int k = 0; k < 4; k++)
+                if (cfg_get_byte(base + k)) mask |= (1 << k);
+            if (key == K_ENTER) {
+                if (mask == 0) g_content_error = 1;
+                else { g_content_error = 0; g_content_dialog = 0; }
+                return;
+            }
+            int bit = g_content_ops_row;
+            int newbit = !cfg_get_byte(base + bit);
+            int newmask = newbit ? (mask | (1 << bit)) : (mask & ~(1 << bit));
+            if (newmask == 0) { g_content_error = 1; return; }
+            g_content_error = 0;
+            cfg_set_byte(base + bit, newbit);
+        }
+        return;
+    }
+    if (g_content_dialog == 4) { /* F1 help */
+        if (key == K_ESC) { g_content_dialog = 0; return; }
+        if (key == K_SPACE || key == K_ENTER) {
+            if (g_content_substage == 0) g_content_substage = 1;
+            else { g_content_dialog = 0; g_content_substage = 0; }
+        }
+        return;
+    }
     int r = g_content_row;
     int c = g_content_col;
     if (r < 0 || r > 5) return;
+    if (key == K_F1) { g_content_dialog = 4; g_content_substage = 0; return; }
+    if (key == K_ESC) {
+        /* 0x145ac cancel path restores the working copy from before entry. */
+        memcpy(g_cfg, g_content_backup, CFG_SIZE);
+        ui_enter_options();
+        return;
+    }
+    if (key == K_ENTER) {
+        /* 0x14c52: Enter accepts the working config and saves it. */
+        ui_save_cfg();
+        ui_enter_options();
+        return;
+    }
     if (key == K_UP) { g_content_row = (r + 5) % 6; return; }
     if (key == K_DOWN) { g_content_row = (r + 1) % 6; return; }
-    if (key == K_LEFT) { g_content_col = (c + 4) % 5; return; }
-    if (key == K_RIGHT) { g_content_col = (c + 1) % 5; return; }
-    if (key == K_ESC) { g_state = ST_OPTIONS; return; }
-    if (key == K_SPACE || key == K_ENTER) {
+    if (key == K_LEFT) { g_content_col = (c + 3) % 4; return; }
+    if (key == K_RIGHT) { g_content_col = (c + 1) % 4; return; }
+    if (key == K_SPACE) {
         if (c == 0) {
             int v = cfg_get_byte(0x28 + r);
             cfg_set_byte(0x28 + r, !v);
-        } else if (c == 3 && r < 5 && r != 2) {
+        } else if (c == 1 && r < 5) {
+            content_open_range();
+        } else if (c == 2 && r < 5 && r != 2) {
             int v = cfg_get_byte(0x2e + r);
             cfg_set_byte(0x2e + r, (v == 1) ? 2 : 1);
-        } else if (c == 4 && r < 5) {
-            if (r == 0) {
-                int v = cfg_get_word(0x48);
-                v++; if (v > 50) v = 3;
-                cfg_set_word(0x48, v);
-            } else if (r == 3 || r == 4) {
-                int base = (r == 3) ? 0x4a : 0x4e;
-                int mask = 0;
-                for (int k = 0; k < 4; k++) mask |= cfg_get_byte(base + k) << k;
-                mask = (mask + 1) & 15;
-                if (mask == 0) mask = 1;
-                for (int k = 0; k < 4; k++) cfg_set_byte(base + k, (mask >> k) & 1);
-            }
+        } else if (c == 3) {
+            if (r == 0) content_open_maxmult();
+            else if (r == 3 || r == 4) content_open_ops();
         }
-    } else if (key == '+' || key == '=') {
-        if (c == 1 && r < 5) {
-            int v = cfg_get_word(0x34 + r * 2); if (v < 199) v++;
-            cfg_set_word(0x34 + r * 2, v);
-        } else if (c == 2 && r < 5) {
-            int v = cfg_get_word(0x3e + r * 2); if (v < 199) v++;
-            cfg_set_word(0x3e + r * 2, v);
-        } else if (c == 4 && r == 0) {
-            int v = cfg_get_word(0x48); if (v < 50) v++;
-            cfg_set_word(0x48, v);
-        }
-    } else if (key == '-' || key == '_') {
-        if (c == 1 && r < 5) {
-            int v = cfg_get_word(0x34 + r * 2); if (v > 0) v--;
-            cfg_set_word(0x34 + r * 2, v);
-        } else if (c == 2 && r < 5) {
-            int v = cfg_get_word(0x3e + r * 2); if (v > 0) v--;
-            cfg_set_word(0x3e + r * 2, v);
-        } else if (c == 4 && r == 0) {
-            int v = cfg_get_word(0x48); if (v > 3) v--;
-            cfg_set_word(0x48, v);
-        }
-    } else if (key >= '1' && key <= '4') {
-        if ((r == 3 || r == 4) && c == 4) {
-            int base = (r == 3) ? 0x4a : 0x4e;
-            int bit = key - '1';
-            int v = cfg_get_byte(base + bit);
-            cfg_set_byte(base + bit, !v);
-            int mask = 0;
-            for (int k = 0; k < 4; k++) mask |= cfg_get_byte(base + k) << k;
-            if (mask == 0) cfg_set_byte(base + bit, 1);
-        }
-    }
-    if (r < 5) {
-        int lo = cfg_get_word(0x34 + r * 2);
-        int hi = cfg_get_word(0x3e + r * 2);
-        if (lo < 0) lo = 0; if (lo > 199) lo = 199;
-        if (hi < 0) hi = 0; if (hi > 199) hi = 199;
-        if (hi < lo) hi = lo;
-        cfg_set_word(0x34 + r * 2, lo);
-        cfg_set_word(0x3e + r * 2, hi);
     }
 }
 
 void ui_key(int key) {
+    if (g_cfg_save_error) {
+        g_cfg_save_error = 0;
+        return;
+    }
     switch (g_state) {
     case ST_VERSION:
         g_version_timer = 0.0;
@@ -981,13 +1291,20 @@ void ui_key(int key) {
         else if (key == K_ENTER || key == K_SPACE) {
             int mode = g_mode_list[g_hof_sel];
             g_hall_return = ST_MENU;
+            g_hof_highlight = -1;
+            g_hof_highlight_mode = -1;
             ui_enter_hall(mode, 0);
         } else if (key == K_ESC) {
             ui_enter_menu();
         }
         break;
-    case ST_HALL:
-        if (key == K_SPACE || key == K_ENTER || key == K_ESC || key) {
+    case ST_HALL: {
+        int accept = key != 0;
+        if (g_hall_wait_space)
+            accept = (key == K_SPACE || key == K_ENTER || key == K_ESC);
+        if (accept) {
+            g_hof_highlight = -1;
+            g_hof_highlight_mode = -1;
             if (g_hall_return == ST_PLAY_AGAIN) {
                 g_hall_return = ST_MENU;
                 g_prompt_return = 0; /* Yes initially selected (0xc89e pushes 1) */
@@ -997,6 +1314,7 @@ void ui_key(int key) {
             }
         }
         break;
+    }
     case ST_INFO:
         if (key == K_ESC) {
             if (g_info_return_state == ST_MENU_PLAY_PROMPT)
@@ -1046,7 +1364,7 @@ void ui_key(int key) {
                 /* Toggle joystick enabled bit 0 at cfg 0x52. */
                 int v = cfg_get_byte(0x52);
                 cfg_set_byte(0x52, v ^ 1);
-                cfg_save_file();
+                ui_save_cfg();
                 break;
             }
             case 6:
@@ -1060,7 +1378,7 @@ void ui_key(int key) {
         else if (key == K_DOWN) g_opt_sub_sel = (g_opt_sub_sel + 1) % 11;
         else if (key == K_ENTER || key == K_SPACE) {
             apply_difficulty_preset(g_opt_sub_sel);
-            cfg_save_file();
+            ui_save_cfg();
             ui_enter_options();
         } else if (key == K_ESC) ui_enter_options();
         break;
@@ -1073,7 +1391,7 @@ void ui_key(int key) {
                 if (g_erase_target == 99) hof_clear_all();
                 else if (g_erase_target >= 0 && g_erase_target < 6)
                     hof_clear_mode(g_erase_target);
-                cfg_save_file();
+                ui_save_cfg();
                 ui_enter_options();
             } else if (key == 'n' || key == 'N' || key == K_ESC) {
                 g_erase_target = -1;
@@ -1098,7 +1416,7 @@ void ui_key(int key) {
                    unchanged configuration (original 0xEBF7/0xEFE2 flow). */
                 strcpy(g_pw_draft, g_pw_old);
                 strcpy(g_pw_hint_draft, g_pw_old_hint);
-                cfg_save_file();
+                ui_save_cfg();
             }
             ui_enter_options();
             g_opt_sel = 4;
@@ -1111,7 +1429,7 @@ void ui_key(int key) {
                     g_pw_hint_draft[0] = 0;
                     memset(g_cfg + 0x153, 0, 11);
                     memset(g_cfg + 0x53, 0, 51);
-                    cfg_save_file();
+                    ui_save_cfg();
                     ui_enter_options();
                     g_opt_sel = 4;
                 } else {
@@ -1120,7 +1438,7 @@ void ui_key(int key) {
             } else {
                 cfg_set_string(0x153, g_pw_draft, 10);
                 cfg_set_string(0x53, g_pw_hint_draft, 50);
-                cfg_save_file();
+                ui_save_cfg();
                 ui_enter_options();
                 g_opt_sel = 4;
             }
@@ -1164,23 +1482,55 @@ void ui_key(int key) {
         }
         break;
     }
-    case ST_OPT_CALIBRATE:
+    case ST_OPT_CALIBRATE: {
         if (key == K_ESC) {
             ui_enter_options();
         } else if (key == K_SPACE || key == K_ENTER) {
-            if (g_cal_step < 6) {
-                g_cal_step++;
+            int ax = 0, ay = 0;
+            nm_joy_axes(&ax, &ay);
+            if (g_cal_step == 0) {
+                /* Wait for attach detection (handled in ui_update). */
+            } else if (g_cal_step == 1) {
+                g_cal_center_x = ax;
+                g_cal_center_y = ay;
+                g_cal_step = 2;
+            } else if (g_cal_step == 2) { /* left */
+                int dx = g_cal_center_x - ax;
+                dx >>= 1;
+                g_cal_x_low = g_cal_center_x - dx;
+                g_cal_step = 3;
+            } else if (g_cal_step == 3) { /* right */
+                int dx = ax - g_cal_center_x;
+                dx >>= 1;
+                g_cal_x_high = g_cal_center_x + dx;
+                g_cal_step = 4;
+            } else if (g_cal_step == 4) { /* up */
+                int dy = g_cal_center_y - ay;
+                dy >>= 1;
+                g_cal_y_low = g_cal_center_y - dy;
+                g_cal_step = 5;
+            } else if (g_cal_step == 5) { /* down */
+                int dy = ay - g_cal_center_y;
+                dy >>= 1;
+                g_cal_y_high = g_cal_center_y + dy;
+                g_cal_step = 6;
             } else {
-                /* Calibration transaction completes (detected/calibrated bit 1)
-                   without forcing the user's enabled bit 0. */
+                /* 0x13196/0x131ba: ready flag + save calibrated thresholds.
+                   Config 0x52 stores enabled bit 0 only; persistence of the
+                   calibrated state is indicated by nonzero thresholds 0x86. */
+                cfg_set_word(0x86, g_cal_y_low);
+                cfg_set_word(0x88, g_cal_y_high);
+                cfg_set_word(0x8a, g_cal_x_high);
+                cfg_set_word(0x8c, g_cal_x_low);
                 int flags = cfg_get_byte(0x52);
-                flags |= 0x02;
+                flags &= ~0x02;
                 cfg_set_byte(0x52, flags);
-                cfg_save_file();
+                ui_save_cfg();
                 ui_enter_options();
             }
         }
         break;
+    }
     case ST_GAME:
         game_key(key);
         break;
@@ -1192,8 +1542,15 @@ void ui_key(int key) {
                 strcpy(g_name_input, "The Unknown Muncher");
                 g_name_len = (int)strlen(g_name_input);
             }
-            hof_insert_mode(g_game.selected_mode, g_name_input, g_game.score);
-            cfg_save_file();
+            {
+                int pos = hof_insert_mode(g_game.selected_mode, g_name_input,
+                                          g_game.score);
+                if (pos >= 0) {
+                    g_hof_highlight_mode = g_game.selected_mode;
+                    g_hof_highlight = pos;
+                }
+            }
+            ui_save_cfg();
             if (g_name_then_hall) {
                 g_name_then_hall = 0;
                 g_hall_return = ST_PLAY_AGAIN;
@@ -1210,6 +1567,143 @@ void ui_key(int key) {
                 ui_enter_menu();
             }
         }
+        break;
+    }
+}
+
+int ui_poll_joystick(void) {
+    if (g_state == ST_OPT_CALIBRATE || g_state == ST_NAME_ENTRY ||
+        g_state == ST_OPT_PASSWORD || g_state == ST_OPT_PASSWORD_PROMPT)
+        return 0;
+    if (!(cfg_get_byte(0x52) & 0x01)) return 0;
+    if (cfg_get_word(0x86) == 0) return 0;
+    int ax = 0, ay = 0;
+    nm_joy_axes(&ax, &ay);
+    int key = 0;
+    if (ay < cfg_get_word(0x86)) key = K_UP;
+    else if (ax > cfg_get_word(0x8a)) key = K_RIGHT;
+    else if (ay > cfg_get_word(0x88)) key = K_DOWN;
+    else if (ax < cfg_get_word(0x8c)) key = K_LEFT;
+    else if (nm_joy_button(0)) key = K_SPACE;
+    else if (nm_joy_button(1)) key = K_ENTER;
+    if (key == 0) {
+        g_joy_hold_key = 0;
+        g_joy_hold_ticks = 0;
+        return 0;
+    }
+    if (key != g_joy_hold_key) {
+        g_joy_hold_key = key;
+        g_joy_hold_ticks = 0;
+        return key;
+    }
+    g_joy_hold_ticks++;
+    if ((key == K_UP || key == K_DOWN || key == K_LEFT || key == K_RIGHT) &&
+        g_joy_hold_ticks > 18 && (g_joy_hold_ticks % 4) == 0)
+        return key;
+    return 0;
+}
+
+void ui_mouse_click(int x, int y) {
+    switch (g_state) {
+    case ST_VERSION:
+    case ST_TITLE:
+        ui_key(K_SPACE);
+        break;
+    case ST_MENU:
+        for (int i = 0; i < 5; i++) {
+            int yy = 91 + i * 11;
+            if (y >= yy - 2 && y <= yy + 9 && x >= 45 && x <= 300) {
+                g_menu_sel = i + 1;
+                ui_key(K_ENTER);
+                return;
+            }
+        }
+        break;
+    case ST_MENU_PLAY_PROMPT:
+    case ST_PLAY_AGAIN:
+        if (y >= 102 && y <= 115) {
+            if (x >= 112 && x <= 158) { g_prompt_return = 0; ui_key(K_ENTER); }
+            else if (x >= 162 && x <= 210) { g_prompt_return = 1; ui_key(K_ENTER); }
+        }
+        break;
+    case ST_MODE_SELECT:
+    case ST_HOF_SELECT: {
+        int y0 = 70;
+        if (g_mode_count == 2) y0 += 20;
+        else if (g_mode_count == 3 || g_mode_count == 4) y0 += 10;
+        for (int i = 0; i < g_mode_count; i++) {
+            int yy = y0 + i * 11;
+            if (y >= yy - 2 && y <= yy + 9 && x >= 86 && x <= 300) {
+                if (g_state == ST_MODE_SELECT) g_mode_sel = i;
+                else g_hof_sel = i;
+                ui_key(K_ENTER);
+                return;
+            }
+        }
+        break;
+    }
+    case ST_HALL:
+        ui_key(K_SPACE);
+        break;
+    case ST_INFO:
+        ui_key(K_SPACE);
+        break;
+    case ST_OPTIONS:
+        for (int i = 0; i < 6; i++) {
+            int yy = 72 + i * 11;
+            if (y >= yy - 2 && y <= yy + 9 && x >= 46 && x <= 300) {
+                g_opt_sel = i + 1;
+                ui_key(K_ENTER);
+                return;
+            }
+        }
+        break;
+    case ST_OPT_DIFFICULTY:
+        for (int i = 0; i < 11; i++) {
+            int yy = 49 + i * 11;
+            if (y >= yy - 2 && y <= yy + 9 && x >= 46 && x <= 300) {
+                g_opt_sub_sel = i;
+                ui_key(K_ENTER);
+                return;
+            }
+        }
+        break;
+    case ST_OPT_ERASE:
+        if (g_erase_target < 0) {
+            for (int i = 0; i <= g_mode_count; i++) {
+                int yy = 73 + i * 11;
+                if (y >= yy - 2 && y <= yy + 9 && x >= 76 && x <= 300) {
+                    g_opt_sub_sel = i;
+                    ui_key(K_ENTER);
+                    return;
+                }
+            }
+        } else if (y >= 146 && y <= 160) {
+            if (x >= 76 && x <= 130) ui_key('y');
+            else if (x >= 140 && x <= 200) ui_key('n');
+        }
+        break;
+    case ST_OPT_CONTENT:
+        if (g_content_dialog == 0 && y >= 58 && y <= 158) {
+            int r = (y - 58) / 16;
+            if (r >= 0 && r < 6) {
+                int col = -1;
+                if (x >= 90 && x < 128) col = 0;
+                else if (x >= 128 && x < 190) col = 1;
+                else if (x >= 193 && x < 255) col = 2;
+                else if (x >= 263 && x <= 318) col = 3;
+                if (col >= 0) {
+                    g_content_row = r;
+                    g_content_col = col;
+                    ui_key(K_SPACE);
+                }
+            }
+        }
+        break;
+    case ST_OPT_CALIBRATE:
+        ui_key(K_SPACE);
+        break;
+    default:
         break;
     }
 }

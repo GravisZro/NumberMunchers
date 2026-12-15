@@ -9,6 +9,8 @@
 
 Game g_game;
 
+#define ORIGINAL_TICKS_PER_SECOND (1193182.0 / (1365.0 * 30.0))
+
 /* ---------- RNG ---------- */
 /* Original Turbo C rand(): LCG seed = seed * 0x015a4e35 + 1; the game's
    0xa7e:0x844 range helper returns lo + (((seed >> 16) & 0x7fff) % (hi-lo)). */
@@ -40,15 +42,11 @@ static void content_to_ranges(void) {
         g_game.seq_flags[i] = cfg_get_byte(0x2e + i);
     }
     g_game.max_mult = cfg_get_word(0x48);
-    if (g_game.max_mult < 3) g_game.max_mult = 3;
-    if (g_game.max_mult > 50) g_game.max_mult = 50;
     int eq = 0, ineq = 0;
     for (int k = 0; k < 4; k++) {
         if (cfg_get_byte(0x4a + k)) eq |= (1 << k);
         if (cfg_get_byte(0x4e + k)) ineq |= (1 << k);
     }
-    if (!eq) eq = 1;
-    if (!ineq) ineq = 1;
     g_game.ops_eq = eq;
     g_game.ops_ineq = ineq;
 }
@@ -118,6 +116,8 @@ static void swap50(int *a, int *b) {
 static void gen_expr_ffd1(int T, int opmask, int *a, int *b, int *op) {
     int enabled[4], n = 0;
     for (int i = 0; i < 4; i++) if (opmask & (1 << i)) enabled[n++] = i;
+    /* Configuration UI guarantees at least one operation; keep a defensive
+       fallback only for corrupt external files. */
     if (n == 0) { enabled[0] = 0; n = 1; }
     *op = enabled[nm_rand(0, n)];
     int aa = 0, bb = 0;
@@ -257,7 +257,8 @@ static int prime_decoy_value(void) {
         int r = nm_rand(0, 2);
         return r == 0 ? 1 : 4;
     }
-    int idx = nm_rand(0, maxi);
+    /* 0xff53: rand(0, max_idx-1) yields indices 0..max_idx-2. */
+    int idx = nm_rand(0, maxi - 1);
     if (idx == 0) return 1;
     return composite_between_primes(idx);
 }
@@ -385,6 +386,9 @@ static int g_level_clear_pending;
 static int g_msg_modal;
 static int g_msg_kind;         /* 0 = wrong answer, 1 = eaten by troggle */
 static int g_msg_value;
+static int g_msg_result;
+static int g_msg_cell;
+static int g_msg_expr_a, g_msg_expr_b, g_msg_expr_op;
 static int g_msg_species;
 static int g_msg_excl;
 
@@ -417,12 +421,25 @@ static const int nm_safe_job_limit[12] = {2,2,2,2,2,2,2,1,1,1,1,1};
 
 /* Level-complete cartoon scenes (SCPT 2012/2014/2016/2018/2020 and PCXF
    2013/2015/2017/2019/2021), every third completed level. */
+enum {
+    SCENE_IDLE = 0,
+    SCENE_CYAN_WIPE,
+    SCENE_CYAN_HOLD,
+    SCENE_WHITE_WIPE,
+    SCENE_PRE_MUSIC,
+    SCENE_PLAY,
+    SCENE_TEARDOWN_HOLD,
+    SCENE_SOUND_WAIT
+};
 static SceneScript g_scene;
 static int g_scene_active;
 static int g_scene_debug;
 static int g_scene_index;
 static int g_scene_image;
-static int g_scene_accum;
+static double g_scene_accum;
+static int g_scene_phase;
+static int g_scene_pending_idx;
+static int g_scene_timer;
 static uint8_t g_scene_surface[SCREEN_W * SCREEN_H];
 static uint8_t g_scene_temp[SCREEN_W * SCREEN_H];
 static int g_cartoon_order[5] = {0,1,2,3,4};
@@ -446,6 +463,22 @@ static void attract_begin_hall_transition(int collision);
 /* Original pixel speeds 0x5ab4/0x5ab6: 12/10 px per movement update. */
 static int g_speed_x = 12;
 static int g_speed_y = 10;
+static int g_speed_detected;
+
+/* 0xc9ad CPU speed detection: count a tight loop over three public PIT ticks.
+   Fast machines get 12/10 px movement speeds; machines below the original
+   200-iteration threshold get 8/6. */
+static void detect_cpu_speed(void) {
+    if (g_speed_detected) return;
+    g_speed_detected = 1;
+    volatile unsigned long spins = 0;
+    clock_t start = clock();
+    const double dur = 3.0 / ORIGINAL_TICKS_PER_SECOND;
+    while ((double)(clock() - start) / (double)CLOCKS_PER_SEC < dur)
+        spins++;
+    if (spins < 200) { g_speed_x = 8; g_speed_y = 6; }
+    else { g_speed_x = 12; g_speed_y = 10; }
+}
 
 static Job *job_find(int id) {
     for (int i = 0; i < NJOBS; i++)
@@ -1121,7 +1154,7 @@ static void muncher_move_update_94e6(void) {
             case 'I': case 'i': case 'A': case 'a': dir = 0; break;
             case 'K': case 'k': dir = 1; break;
             case 'M': case 'm': case 'Z': case 'z': dir = 2; break;
-            case 'J': case 'j': case 'L': case 'l': dir = 3; break;
+            case 'J': case 'j': dir = 3; break;
             default: break;
             }
             if (dir >= 0) muncher_move_8bba(dir);
@@ -1162,7 +1195,7 @@ static void muncher_input_947f(void) {
         case 'I': case 'i': case 'A': case 'a': dir = 0; break;
         case 'K': case 'k': dir = 1; break;
         case 'M': case 'm': case 'Z': case 'z': dir = 2; break;
-        case 'J': case 'j': case 'L': case 'l': dir = 3; break;
+        case 'J': case 'j': dir = 3; break;
         default: dir = 3; break;
         }
         muncher_move_8bba(dir);
@@ -1396,16 +1429,20 @@ static void munch_completion_93a9(void) {
         muncher_idle_9aa1();
         if (!g_game.game_over) board_clear_check_a183();
     } else if (val < 0) {
-        int dead_cell = g_game.entities[0].cell;
+        int dead_cell = g_game.munch_cell;
         int shown = g_game.munch_result != 0 ? g_game.munch_result : (val < 0 ? -val : val);
         kill_muncher(1);
         g_msg_modal = 1;
         g_msg_kind = 0;
         g_msg_value = shown;
+        g_msg_result = shown;
+        g_msg_cell = dead_cell >= 0 && dead_cell < NCELLS ? dead_cell : 0;
+        g_msg_expr_a = g_game.cell_a[g_msg_cell];
+        g_msg_expr_b = g_game.cell_b[g_msg_cell];
+        g_msg_expr_op = g_game.cell_op[g_msg_cell];
         g_game.message_timer = 0;
         g_game.message[0] = 0;
         set_icon_state_9a3e(3);
-        (void)dead_cell;
     }
 }
 
@@ -1526,8 +1563,7 @@ static void start_level_jobs(int start_cell) {
     g_hide_level = 0;
     g_level_clear_pending = 0;
     g_msg_modal = 0;
-    g_speed_x = 12;
-    g_speed_y = 10;
+    detect_cpu_speed();
 
     /* Physical job order: safe zones (IDs 12+), player ID 4, Troggles 1..N,
        fixed controllers, then demo ID 7. */
@@ -1675,13 +1711,18 @@ static void next_level(void) {
         for (int i = 0; i < 5; i++) if (cfg_get_byte(0x28 + i)) enabled[n++] = i;
         if (n == 0) g_game.mode = nm_rand(0, 5);
         else g_game.mode = enabled[nm_rand(0, n)];
+    } else {
+        g_game.mode = g_game.selected_mode;
     }
     advance_targets();
-    if (g_game.mode == 4) {
-        if (g_game.target[4] == 1) g_game.ineq_rel = 2;
-        else g_game.ineq_rel = nm_rand(0, 3);
-    }
-    int correct_count = 0, attempts = 0;
+    /* 0xfb16: relation is forced to Greater Than only for Inequality with
+       target 1; otherwise a new random relation is drawn even when the
+       current board mode is not Inequality. */
+    if (g_game.mode == 4 && g_game.target[4] == 1)
+        g_game.ineq_rel = 2;
+    else
+        g_game.ineq_rel = nm_rand(0, 3);
+    int correct_count = 0;
     do {
         correct_count = 0;
         for (int i = 0; i < NCELLS; i++) {
@@ -1689,8 +1730,7 @@ static void next_level(void) {
             g_game.cell_flags[i] = 0x20;
             if (g_game.cell_value[i] > 0) correct_count++;
         }
-        attempts++;
-    } while (correct_count < 2 && attempts < 100);
+    } while (correct_count < 2);
     memset(g_game.safe_zone, 0, sizeof(g_game.safe_zone));
     int d = g_game.diff_index;
     if (d < 0) d = 0;
@@ -1729,7 +1769,8 @@ static void next_level(void) {
 }
 
 void game_init_rng(void) {
-    /* original startup: srand(time(NULL)) */
+    /* original startup: detect CPU speed (0xc9ad) then srand(time(NULL)) */
+    detect_cpu_speed();
     nm_seed_rng((uint32_t)time(NULL));
 }
 
@@ -1750,8 +1791,10 @@ static void prepare_cartoon_order_101(int completed_level) {
 static void finish_level_cartoon(void) {
     if (!g_scene_active) return;
     g_scene_active = 0;
+    g_scene_phase = SCENE_IDLE;
     scene_free(&g_scene);
     sound_stop_all();
+    sound_set_scene_bank_active(0);
     g_cartoon_order_index++;
     if (g_cartoon_order_index >= 5) g_cartoon_order_index = 0;
     next_level();
@@ -1851,7 +1894,19 @@ static void scene_apply_paint_events(void) {
         if (cur_vis && have_cr)
             scene_clear_rect(g_scene_surface, &cr);
         memcpy(g_scene_temp, g_scene_surface, sizeof(g_scene_surface));
-        for (int i = g_scene.actor_count - 1; i >= 0; i--) {
+        /* Baked pieces (opcode 0x0e) are flattened background; active actors
+           are painted afterwards in ascending layer order. */
+        for (int i = 0; i < g_scene.baked_count; i++) {
+            const SceneActor *a = &g_scene.baked[i];
+            if (!a->visible) continue;
+            SceneRect ar;
+            if (!scene_actor_rect(a, &ar)) continue;
+            int hits = 0;
+            for (int d = 0; d < nd; d++)
+                if (scene_rect_intersects(&ar, &dirty[d])) { hits = 1; break; }
+            if (hits) scene_blit_actor(g_scene_temp, a);
+        }
+        for (int i = 0; i < g_scene.actor_count; i++) {
             const SceneActor *a = &g_scene.actors[i];
             if (!a->visible || a->ended) continue;
             SceneRect ar;
@@ -1874,7 +1929,7 @@ static void scene_apply_paint_events(void) {
     }
 }
 
-static int load_scene_script(int scene_idx) {
+static int load_scene_resources(int scene_idx) {
     static const uint16_t scene0[12] = {8,5,7,6,9,10,11,0,1,2,3,4};
     static const uint16_t scene1[10] = {11,4,5,6,2,1,3,7,8,9};
     static const uint16_t scene2[9] = {7,9,10,12,4,0,5,1,6};
@@ -1893,16 +1948,23 @@ static int load_scene_script(int scene_idx) {
         scene_free(&g_scene);
         return 0;
     }
+    const NmBtmp *bt = nm_get_btmp(g_scene_image);
+    g_scene.frame_count = bt ? bt->count : 0;
     g_scene_index = scene_idx;
-    g_scene_active = 1;
-    g_scene_accum = 0;
+    g_scene_accum = 0.0;
     scene_reset_surface();
-    /* Selected-scene loader at 0x0F340 retires all channels before the load
-       interval; scene opcode-0D callbacks then use the current ADLI bank. */
+    /* 0x0f33d / 0x0f4b3: stop channels, load the scene ADLI/PSND bank and set
+       DS:138a=1 for the duration of the scene. */
     sound_stop_all();
-    /* 0x0F4B3 loads the scene ADLI/PSND bank; 0x0F101 then submits 0xA6,
-       which plays stream 38 of that bank as the cutscene score. */
     sound_set_adli_bank(11 + g_scene_index);
+    sound_set_scene_bank_active(1);
+    return 1;
+}
+
+static int load_scene_script(int scene_idx) {
+    if (!load_scene_resources(scene_idx)) return 0;
+    g_scene_active = 1;
+    g_scene_phase = SCENE_PLAY;
     sound_event(0xa6);
     return 1;
 }
@@ -1910,18 +1972,24 @@ static int load_scene_script(int scene_idx) {
 static void start_level_cartoon(void) {
     prepare_cartoon_order_101(g_game.level);
     int scene_idx = g_cartoon_order[g_cartoon_order_index];
-    if (!load_scene_script(scene_idx)) {
-        next_level();
-        return;
-    }
+    g_scene_pending_idx = scene_idx;
+    g_scene_image = 2013 + scene_idx * 2;
+    g_scene_active = 1;
+    /* 0x0f1c7..0x0f1d5: configure wipe speed/delay and wipe to cyan resource
+       0x17a3 (index 11) before scene loading. */
+    g_scene_phase = SCENE_CYAN_WIPE;
+    g_scene_timer = 0;
+    gfx_transition_begin_solid(11, 2, 18);
 }
 
 #ifdef NM_DEBUG_CUTSCENES
 void game_debug_stop_cutscene(void) {
     if (g_scene_active) {
         g_scene_active = 0;
+        g_scene_phase = SCENE_IDLE;
         scene_free(&g_scene);
         sound_stop_all();
+        sound_set_scene_bank_active(0);
     }
     g_scene_debug = 0;
 }
@@ -1942,7 +2010,14 @@ int game_debug_scene_active(void) {
 #endif
 
 static void draw_level_cartoon(void) {
+    if (g_scene_phase == SCENE_CYAN_WIPE || g_scene_phase == SCENE_CYAN_HOLD) {
+        gfx_clear(11);
+        return;
+    }
     gfx_set_palette_pcx(g_scene_image);
+    /* 0x0f22f: VGA palette entry 0 is explicitly set to white before the
+       white wipe and remains white for scene rendering. */
+    g_pal[0] = 255; g_pal[1] = 255; g_pal[2] = 255;
     memcpy(g_fb, g_scene_surface, sizeof(g_scene_surface));
 }
 
@@ -1992,7 +2067,14 @@ int game_attract_wants_score(void) {
 void game_start(int mode) {
     /* Normal board setup stops the resident stream (0x89c2 / GSND 0). */
     sound_stop_all();
-    if (g_scene_active) { g_scene_active = 0; scene_free(&g_scene); }
+    if (g_scene_active) {
+        g_scene_active = 0;
+        g_scene_phase = SCENE_IDLE;
+        scene_free(&g_scene);
+        sound_set_scene_bank_active(0);
+    }
+    /* Old PCX-effect wipe used by 0x1175a before the new board is shown. */
+    gfx_transition_begin_live(2, 14);
     g_attract_active = 0;
     memset(&g_game, 0, sizeof(g_game));
     g_game.selected_mode = mode;
@@ -2005,12 +2087,7 @@ void game_start(int mode) {
     g_game.munch_cell = -1;
     content_to_ranges();
     init_targets();
-    if (mode == 5) {
-        int enabled[5], n = 0;
-        for (int i = 0; i < 5; i++) if (cfg_get_byte(0x28 + i)) enabled[n++] = i;
-        if (n == 0) g_game.mode = nm_rand(0, 5);
-        else g_game.mode = enabled[nm_rand(0, n)];
-    }
+    /* Challenge selection happens once in next_level (0xfad9). */
     next_level();
     /* Original game-screen palette setup */
     const NmPcx *menu = nm_get_pcx(0x1779);
@@ -2131,17 +2208,71 @@ static void attract_update(int ticks) {
 }
 
 void game_update(int ticks) {
+    gfx_transition_advance_ticks(ticks);
     if (g_scene_active) {
-        /* Original scene VM ticks at 10 Hz; fixed gameplay update is 60 Hz. */
+        if (!g_scene_debug) {
+            switch (g_scene_phase) {
+            case SCENE_CYAN_WIPE:
+                if (!gfx_transition_active()) {
+                    g_scene_phase = SCENE_CYAN_HOLD;
+                    g_scene_timer = orig_ticks_to_60hz(15);
+                }
+                return;
+            case SCENE_CYAN_HOLD:
+                g_scene_timer -= ticks;
+                if (g_scene_timer > 0) return;
+                if (!load_scene_resources(g_scene_pending_idx)) {
+                    finish_level_cartoon();
+                    return;
+                }
+                /* 0xf22f..0xf251: palette entry 0 white, then wipe resource
+                   0x17a5 (index 0) over cyan in reverse orientation. */
+                g_scene_phase = SCENE_WHITE_WIPE;
+                gfx_transition_begin_solid(0, 1, 18);
+                return;
+            case SCENE_WHITE_WIPE:
+                if (!gfx_transition_active()) {
+                    g_scene_phase = SCENE_PRE_MUSIC;
+                    /* Original 0x2617:2 delay(10 ms). */
+                    g_scene_timer = 1;
+                }
+                return;
+            case SCENE_PRE_MUSIC:
+                g_scene_timer -= ticks;
+                if (g_scene_timer > 0) return;
+                g_scene_phase = SCENE_PLAY;
+                sound_event(0xa6);
+                break;
+            case SCENE_TEARDOWN_HOLD:
+                g_scene_timer -= ticks;
+                if (g_scene_timer > 0) return;
+                /* 0xf490..0xf49e: stop sound and wait 15 public ticks. */
+                sound_stop_all();
+                g_scene_phase = SCENE_SOUND_WAIT;
+                g_scene_timer = orig_ticks_to_60hz(15);
+                return;
+            case SCENE_SOUND_WAIT:
+                g_scene_timer -= ticks;
+                if (g_scene_timer > 0) return;
+                finish_level_cartoon();
+                return;
+            case SCENE_PLAY:
+            default:
+                break;
+            }
+        }
+        /* Original scene VM advances every 3 public PIT ticks (~9.7125 Hz),
+           i.e. 6.1776 ticks of the 60 Hz port clock. */
         g_scene_accum += ticks;
-        while (g_scene_accum >= 6 && g_scene_active) {
-            g_scene_accum -= 6;
+        const double step = 60.0 * 3.0 / ORIGINAL_TICKS_PER_SECOND;
+        while (g_scene_accum >= step && g_scene_active) {
+            g_scene_accum -= step;
             scene_tick(&g_scene);
             if (g_scene.valid) scene_apply_paint_events();
             for (int i = 0; i < g_scene.callback_count; i++) {
                 uint16_t ev = g_scene.callbacks[i];
                 if (ev <= 0xff)
-                    sound_play_adli(11 + g_scene_index, (int)ev + 3);
+                    sound_event((int)ev); /* DS:138a adds +3 to active bank */
             }
             if (g_scene.finished || !g_scene.valid) {
                 if (g_scene_debug) {
@@ -2154,7 +2285,9 @@ void game_update(int ticks) {
                     }
                     break;
                 }
-                finish_level_cartoon();
+                /* 0xf2f7/0x0f3b5: hold last frame for up to 50 PIT ticks. */
+                g_scene_phase = SCENE_TEARDOWN_HOLD;
+                g_scene_timer = orig_ticks_to_60hz(50);
                 break;
             }
         }
@@ -2191,6 +2324,24 @@ void game_update(int ticks) {
     }
 }
 
+void game_mouse_click(int x, int y) {
+    if (g_scene_active) return;
+    if (g_attract_active) return;
+    if (g_msg_modal) { game_key(K_SPACE); return; }
+    if (g_game.quit_confirm) { game_key('n'); return; }
+    if (g_game.paused || g_game.game_over || g_level_clear_pending) return;
+    /* 0x137d6 board mouse handler: map click to cell, push negative cell
+       key just like the original (cell 0 -> 0 is ignored). */
+    if (x >= 0x14 && x < 0x134 && y >= 0x1a && y < 0xb0) {
+        int row = (y - 0x1a) / 30;
+        int col = (x - 0x14) / 48;
+        int cell = row * 6 + col;
+        if (cell < 0 || cell >= NCELLS) return;
+        int kw = -cell;
+        if (kw != 0) input_push(kw);
+    }
+}
+
 void game_key(int key) {
 #ifdef NM_DEBUG_CUTSCENES
     if (g_scene_active && g_scene_debug) {
@@ -2219,8 +2370,10 @@ void game_key(int key) {
     }
 #endif
     if (g_scene_active) {
-        if (key == K_ESC || key == K_SPACE || key == K_ENTER || key >= 32)
-            finish_level_cartoon();
+        /* Original cutscenes are script-driven; only the 50-tick teardown
+           wait (0xa7e:0x945) is interruptible by a key. */
+        if (g_scene_phase == SCENE_TEARDOWN_HOLD && key)
+            g_scene_timer = 0;
         return;
     }
     if (g_attract_active) {
@@ -2238,12 +2391,13 @@ void game_key(int key) {
         return;
     }
     if (g_game.quit_confirm) {
+        /* 0xc5b3: only 'Y' confirms; any other key cancels (default 'n'). */
         if (key == 'y' || key == 'Y') {
             g_game.quit_confirm = 0;
             g_game.aborted = 1;
             g_game.game_over = 1;
             g_game.game_over_timer = 1;
-        } else if (key == 'n' || key == 'N' || key == K_ESC) {
+        } else {
             g_game.quit_confirm = 0;
         }
         return;
@@ -2261,7 +2415,7 @@ void game_key(int key) {
     case 'i': case 'I': case 'a': case 'A': k = 'I'; break;
     case 'k': case 'K': k = 'K'; break;
     case 'm': case 'M': case 'z': case 'Z': k = 'M'; break;
-    case 'j': case 'J': case 'l': case 'L': k = 'J'; break;
+    case 'j': case 'J': k = 'J'; break;
     case K_SPACE: k = ' '; break;
     default: return;
     }
@@ -2367,6 +2521,91 @@ static void draw_vertical_text(int x, int y, const char *str, uint8_t color) {
     }
 }
 
+static void draw_center_164(int y, const char *s, uint8_t color) {
+    int w = (int)strlen(s) * 8;
+    gfx_draw_text(164 - w / 2, y, s, color, 8);
+}
+
+/* Port of 0x10b8b: choose a factor pair for the prime "Example:" line. */
+static void factor_example_10b8b(int n, int *f1, int *f2) {
+    if (n % 10 == 0 && n > 10) {
+        *f1 = 10; *f2 = n / 10;
+    } else if (n % 5 == 0 && n > 5) {
+        *f1 = 5; *f2 = n / 5;
+    } else if (n % 2 == 0) {
+        *f1 = 2; *f2 = n / 2;
+    } else if (n == 1) {
+        *f1 = 1; *f2 = 1;
+    } else {
+        int divs[64], cnt = 0;
+        int root = 1;
+        while ((root + 1) * (root + 1) <= n) root++;
+        for (int d = root; d >= 3; d--)
+            if (n % d == 0) divs[cnt++] = d;
+        if (cnt == 0) {
+            for (int d = 2; d < n; d++)
+                if (n % d == 0) { divs[cnt++] = d; break; }
+        }
+        if (cnt == 0) { *f1 = 1; *f2 = n; }
+        else {
+            int pick = divs[nm_rand(0, cnt)];
+            *f1 = pick;
+            *f2 = n / pick;
+        }
+    }
+}
+
+static void draw_game_modal(uint8_t white) {
+    int base = g_attract_active ? 0x5d : 0x58; /* 93 vs 88 */
+    if (g_msg_kind == 1) {
+        static const char *excl[5] = {"Yikes", "Oops", "Aargh", "Oh, Oh", "Rats"};
+        int ei = g_msg_excl;
+        if (ei < 0 || ei > 4) ei = 0;
+        const char *spname = "normalus";
+        if (g_msg_species >= 1 && g_msg_species <= 5)
+            spname = nm_species_names[g_msg_species - 1];
+        char line1[96], line2[96];
+        snprintf(line1, sizeof(line1), "%s! You were eaten by a", excl[ei]);
+        snprintf(line2, sizeof(line2), "Trogglus %s.", spname);
+        gfx_draw_text(164 - (int)strlen(line1) * 8 / 2, base, line1, white, 8);
+        gfx_draw_text(164 - (int)strlen(line2) * 8 / 2, base + 10, line2, white, 8);
+        draw_center_164(base + 20, "Press SPACE BAR to continue", white);
+        return;
+    }
+    if (g_msg_kind != 0) return;
+    int value = g_msg_value;
+    if (g_game.mode == 0 || g_game.mode == 1) {
+        char line[128];
+        snprintf(line, sizeof(line), "%d is not a %s of %d.", value,
+                 g_game.mode == 0 ? "multiple" : "factor",
+                 g_game.mode == 0 ? g_game.target[0] : g_game.target[1]);
+        draw_center_164(base + 5, line, white);
+    } else if (g_game.mode == 2) {
+        char line[128];
+        snprintf(line, sizeof(line), "The number \"%d\" is not prime.", value);
+        if (value == 1) {
+            draw_center_164(base + 5, line, white);
+        } else {
+            draw_center_164(base, line, white);
+            int f1, f2;
+            factor_example_10b8b(value, &f1, &f2);
+            char ex[128];
+            snprintf(ex, sizeof(ex), "Example: %d x %d = %d", f1, f2, value);
+            draw_center_164(base + 10, ex, white);
+        }
+    } else {
+        char expr[64];
+        static const unsigned char ops[4] = {0x02, 0x04, 0x06, 0x08};
+        int op = g_msg_expr_op & 3;
+        snprintf(expr, sizeof(expr), "%d%c%d", g_msg_expr_a,
+                 (char)ops[op], g_msg_expr_b);
+        char line[160];
+        snprintf(line, sizeof(line), "Oops!  \"%s=%d\"", expr, g_msg_result);
+        draw_center_164(base + 5, line, white);
+    }
+    draw_center_164(base + 20, "Press SPACE BAR to continue", white);
+}
+
 static void game_draw_board_scene(int attract) {
     const NmPcx *menu = nm_get_pcx(0x1779);
     if (menu) memcpy(g_pal, menu->palette, 768);
@@ -2394,9 +2633,12 @@ static void game_draw_board_scene(int attract) {
         gfx_draw_text(0, 6, lbuf, white, 8);
     }
 
-    /* Cells */
+    /* Cells (0x1117e): eaten cells black out their interior first, then the
+       border/text/safe markers are redrawn. */
     for (int c = 0; c < NCELLS; c++) {
         int x = cell_x(c), y = cell_y(c);
+        if (g_game.cell_flags[c] & 0x80)
+            gfx_fill_rect(x + 1, y + 1, x + 47, y + 29, 0);
         if (g_game.cell_value[c] != 0 &&
             !(g_game.cell_flags[c] & 0x50)) {
             int tw = (int)strlen(g_game.cell_text[c]) * 8;
@@ -2411,6 +2653,8 @@ static void game_draw_board_scene(int attract) {
                 g_game.safe_zone[c] = 0;
             }
         }
+        if (g_game.cell_flags[c] & 0x08)
+            gfx_fill_rect(x + 1, y + 1, x + 47, y + 29, 0);
     }
 
     /* Muncher first, then troggles in original draw order */
@@ -2420,12 +2664,10 @@ static void game_draw_board_scene(int attract) {
         if (idx >= 1 && idx <= MAX_TROGGLES)
             draw_entity_11f26(&g_game.entities[idx]);
     }
-    /* Original 0x1117e clears transient cell flags after each render
-       (0x10/0x08 are only one-frame troggle-arrival flags).  Keeping them
-       would suppress cell text permanently after a troggle leaves; clear them
-       here while keeping 0x40/0x80 used by the game logic. */
+    /* 0x114ba: after rendering, all transient cell flags are cleared and only
+       bit 0x40 (troggle target/munch state) survives into the next frame. */
     for (int c = 0; c < NCELLS; c++)
-        g_game.cell_flags[c] &= ~(0x10 | 0x08);
+        g_game.cell_flags[c] &= 0x40;
 
     /* Bottom HUD: normal score/lives, demo footer prompt. */
     if (attract) {
@@ -2440,7 +2682,7 @@ static void game_draw_board_scene(int attract) {
         gfx_draw_text(56, 187, sbuf, white, 8);
         for (int i = 0; i < g_game.lives && i < 3; i++) {
             int left = 148 + i * 44;
-            int icon_frame = 15 + (g_icon_state >= 1 && g_icon_state <= 3 ? g_icon_state : 2);
+            int icon_frame = 15 + g_icon_state;
             gfx_draw_btmp_frame(0x3ee, icon_frame, left, 179, left + 32, 199);
         }
     }
@@ -2456,47 +2698,15 @@ static void game_draw_board_scene(int attract) {
         draw_vertical_text(5, 67, "Time out", white);
     }
     if (g_game.quit_confirm) {
-        gfx_fill_rect(40, 80, 280, 118, 0);
-        gfx_rect(40, 80, 280, 118, white);
-        gfx_draw_text(60, 88, "Do you really want to quit?", white, 8);
-        gfx_draw_text(100, 104, "Y = yes    N = no", white, 8);
+        /* 0x0c5b3: centered question box, default answer 'n'. */
+        gfx_fill_rect(40, 78, 280, 110, 0);
+        gfx_rect(40, 78, 280, 110, white);
+        draw_center_164(88, "Do you really want to quit?", white);
     }
     if (g_msg_modal) {
-        /* original modal explanation box: rect (21,87)-(307,115), prompt at y=108 */
-        gfx_fill_rect(21, 87, 307, 115, 0);
-        gfx_rect(21, 87, 307, 115, white);
-        char msg[256];
-        if (g_msg_kind == 1) {
-            const char *spname = "normalus";
-            if (g_msg_species >= 1 && g_msg_species <= 5)
-                spname = nm_species_names[g_msg_species - 1];
-            static const char *excl[5] = {"Yikes", "Oops", "Aargh", "Oh, Oh", "Rats"};
-            int ei = g_msg_excl;
-            if (ei < 0 || ei > 4) ei = 1;
-            const char *ex = excl[ei];
-            snprintf(msg, sizeof(msg), "%s! You were eaten by a Trogglus %s.", ex, spname);
-        } else if (g_msg_kind == 0) {
-            if (g_game.mode == 0)
-                snprintf(msg, sizeof(msg), "%d is not a multiple of %d.", g_msg_value, g_game.target[0]);
-            else if (g_game.mode == 1)
-                snprintf(msg, sizeof(msg), "%d is not a factor of %d.", g_msg_value, g_game.target[1]);
-            else if (g_game.mode == 2)
-                snprintf(msg, sizeof(msg), "\"%d\" is not prime.", g_msg_value);
-            else if (g_game.mode == 3)
-                snprintf(msg, sizeof(msg), "%d is not equal to %d.", g_msg_value, g_game.target[3]);
-            else {
-                const char *rel = g_game.ineq_rel == 0 ? "less than" :
-                                  (g_game.ineq_rel == 1 ? "not equal to" : "greater than");
-                snprintf(msg, sizeof(msg), "The expression is not %s %d.", rel, g_game.target[4]);
-            }
-        } else msg[0] = 0;
-        int mw = (int)strlen(msg) * 8;
-        int mx = (320 - mw) / 2;
-        if (mx < 24) mx = 24;
-        gfx_draw_text(mx, 93, msg, white, 8);
-        const char *prompt = "Press SPACE BAR to continue.";
-        int pw = (int)strlen(prompt) * 8;
-        gfx_draw_text((320 - pw) / 2, 108, prompt, white, 8);
+        /* Original modals use the board palette/text-box geometry from
+           0x10582/0x109e3; coordinates are relative to y=88 normal / 93 demo. */
+        draw_game_modal(white);
     } else if (g_game.message_timer > 0 && g_game.message[0]) {
         int mw = (int)strlen(g_game.message) * 8;
         int x = (320 - mw) / 2;

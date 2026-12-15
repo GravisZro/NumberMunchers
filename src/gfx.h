@@ -29,6 +29,16 @@ int gfx_text_width(const char *s, int font);
 void gfx_draw_text_centered(int y, const char *s, uint8_t color, int font);
 int gfx_text_height(int font);
 
+/* PCX Effects-style screen transition (0x10fb0 / 0x1fce0).
+   Solid mode wipes the snapshot of the previous image to one palette index;
+   live mode wipes the snapshot to whatever has just been drawn. */
+void gfx_transition_begin_solid(uint8_t color, int mode, int ticks);
+void gfx_transition_begin_live(int mode, int ticks);
+void gfx_transition_advance_ticks(int ticks);
+int  gfx_transition_active(void);
+void gfx_transition_apply(void);
+void gfx_transition_cancel(void);
+
 /* SDL presentation (implemented in main.c) */
 void sdl_present(void);
 int sdl_poll_key(void); /* returns 0 if none, else SDL keycode-ish ASCII or special */

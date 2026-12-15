@@ -4,6 +4,74 @@
 uint8_t g_fb[SCREEN_W * SCREEN_H];
 uint8_t g_pal[768];
 
+/* Snapshot used by the wipe transition overlay. */
+static uint8_t g_trans_old[SCREEN_W * SCREEN_H];
+static int g_trans_active;
+static int g_trans_solid;
+static int g_trans_mode;
+static int g_trans_color;
+static int g_trans_left;
+static int g_trans_total;
+
+void gfx_transition_begin_solid(uint8_t color, int mode, int ticks) {
+    memcpy(g_trans_old, g_fb, sizeof(g_fb));
+    g_trans_active = 1;
+    g_trans_solid = 1;
+    g_trans_mode = mode;
+    g_trans_color = color;
+    g_trans_total = ticks > 0 ? ticks : 1;
+    g_trans_left = g_trans_total;
+}
+
+void gfx_transition_begin_live(int mode, int ticks) {
+    memcpy(g_trans_old, g_fb, sizeof(g_fb));
+    g_trans_active = 1;
+    g_trans_solid = 0;
+    g_trans_mode = mode;
+    g_trans_total = ticks > 0 ? ticks : 1;
+    g_trans_left = g_trans_total;
+}
+
+void gfx_transition_advance_ticks(int ticks) {
+    if (!g_trans_active || ticks <= 0) return;
+    g_trans_left -= ticks;
+    if (g_trans_left <= 0) {
+        g_trans_left = 0;
+        g_trans_active = 0;
+    }
+}
+
+int gfx_transition_active(void) { return g_trans_active; }
+void gfx_transition_cancel(void) { g_trans_active = 0; }
+
+void gfx_transition_apply(void) {
+    if (!g_trans_active) return;
+    int done = g_trans_total - g_trans_left;
+    if (done < 0) done = 0;
+    if (done > g_trans_total) done = g_trans_total;
+    /* Effect 6 sweeps the replacement in 10-pixel vertical bands.  Mode 2
+       sweeps from the left and mode 1 from the right, matching the two
+       orientations used by 0x10fb:0x22(2) and 0x10fb:0x22(1). */
+    int bands = (SCREEN_W + 9) / 10; /* 32 */
+    int revealed = (done * bands + g_trans_total - 1) / g_trans_total;
+    if (revealed > bands) revealed = bands;
+    for (int y = 0; y < SCREEN_H; y++) {
+        uint8_t *dst = &g_fb[y * SCREEN_W];
+        const uint8_t *old = &g_trans_old[y * SCREEN_W];
+        for (int b = 0; b < bands; b++) {
+            int x0 = b * 10;
+            int x1 = x0 + 10;
+            if (x1 > SCREEN_W) x1 = SCREEN_W;
+            int col = g_trans_mode == 1 ? (bands - 1 - b) : b;
+            if (col >= revealed) {
+                memcpy(dst + x0, old + x0, (size_t)(x1 - x0));
+            } else if (g_trans_solid) {
+                memset(dst + x0, (uint8_t)g_trans_color, (size_t)(x1 - x0));
+            }
+        }
+    }
+}
+
 void gfx_set_palette(const uint8_t *rgb768) {
     memcpy(g_pal, rgb768, 768);
 }

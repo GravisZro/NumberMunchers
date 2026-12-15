@@ -49,6 +49,7 @@ typedef struct {
     int thread_count;
     const uint8_t *script;
     size_t script_size;
+    int frame_count;     /* BTMP frame count for the active scene sheet */
     uint16_t signal;
     int valid;
     int finished;

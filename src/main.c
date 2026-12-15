@@ -9,6 +9,36 @@ static SDL_Window *g_win;
 static SDL_Renderer *g_ren;
 static SDL_Texture *g_tex;
 static uint32_t g_pixels[SCREEN_W * SCREEN_H];
+static SDL_Joystick *g_joy;
+static int g_mouse_click_pending;
+static int g_mouse_click_x, g_mouse_click_y;
+
+int nm_joy_present(void) { return g_joy != NULL; }
+
+void nm_joy_axes(int *x, int *y) {
+    int ax = 0, ay = 0;
+    if (g_joy) {
+        ax = SDL_JoystickGetAxis(g_joy, 0);
+        ay = SDL_JoystickGetAxis(g_joy, 1);
+    }
+    /* Map signed 16-bit axis to the original game-port charge-time range
+       0..1023: up/left are low, down/right are high. */
+    if (x) *x = (ax + 32768) >> 6;
+    if (y) *y = (ay + 32768) >> 6;
+}
+
+int nm_joy_button(int b) {
+    if (!g_joy || b < 0 || b >= SDL_JoystickNumButtons(g_joy)) return 0;
+    return SDL_JoystickGetButton(g_joy, b) ? 1 : 0;
+}
+
+int nm_mouse_take_click(int *x, int *y) {
+    if (!g_mouse_click_pending) return 0;
+    g_mouse_click_pending = 0;
+    if (x) *x = g_mouse_click_x;
+    if (y) *y = g_mouse_click_y;
+    return 1;
+}
 
 void sdl_present(void) {
     /* The original framebuffer is 8-bit indexed (mode 13h); all pixels are
@@ -38,6 +68,7 @@ static int map_key(SDL_Keycode sym) {
     case SDLK_ESCAPE: return K_ESC;
     case SDLK_SPACE: return K_SPACE;
     case SDLK_BACKSPACE: return K_BACKSPACE;
+    case SDLK_F1: return K_F1;
     default:
         if (sym >= 32 && sym < 127) return (int)sym;
         if (sym >= SDLK_a && sym <= SDLK_z) return 'a' + (sym - SDLK_a);
@@ -170,9 +201,12 @@ int main(int argc, char **argv) {
 #endif
     }
 
-    if (SDL_Init(SDL_INIT_VIDEO) != 0) {
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK) != 0) {
         fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
         return 1;
+    }
+    if (SDL_NumJoysticks() > 0) {
+        g_joy = SDL_JoystickOpen(0);
     }
     if (!sound_open_audio()) {
         fprintf(stderr, "Audio unavailable (continuing silently): %s\n", SDL_GetError());
@@ -206,6 +240,27 @@ int main(int argc, char **argv) {
         while (SDL_PollEvent(&ev)) {
             if (ev.type == SDL_QUIT) {
                 g_running = 0;
+            } else if (ev.type == SDL_JOYDEVICEADDED) {
+                if (!g_joy) g_joy = SDL_JoystickOpen(ev.jdevice.which);
+            } else if (ev.type == SDL_JOYDEVICEREMOVED) {
+                if (g_joy && ev.jdevice.which == SDL_JoystickInstanceID(g_joy)) {
+                    SDL_JoystickClose(g_joy);
+                    g_joy = NULL;
+                    if (SDL_NumJoysticks() > 0) g_joy = SDL_JoystickOpen(0);
+                }
+            } else if (ev.type == SDL_MOUSEBUTTONDOWN &&
+                       ev.button.button == SDL_BUTTON_LEFT) {
+                int wx = SCREEN_W, wy = SCREEN_H;
+                if (g_win) SDL_GetWindowSize(g_win, &wx, &wy);
+                if (wx <= 0) wx = SCREEN_W;
+                if (wy <= 0) wy = SCREEN_H;
+                g_mouse_click_x = ev.button.x * SCREEN_W / wx;
+                g_mouse_click_y = ev.button.y * SCREEN_H / wy;
+                if (g_mouse_click_x < 0) g_mouse_click_x = 0;
+                if (g_mouse_click_y < 0) g_mouse_click_y = 0;
+                if (g_mouse_click_x >= SCREEN_W) g_mouse_click_x = SCREEN_W - 1;
+                if (g_mouse_click_y >= SCREEN_H) g_mouse_click_y = SCREEN_H - 1;
+                g_mouse_click_pending = 1;
             } else if (ev.type == SDL_KEYDOWN) {
                 if (ev.key.repeat) continue;
                 if (ev.key.keysym.mod & KMOD_ALT) {
@@ -245,6 +300,15 @@ int main(int argc, char **argv) {
         last = now;
         if (dt > 0.25) dt = 0.25;
         ui_update(dt);
+        {
+            int mx, my;
+            if (nm_mouse_take_click(&mx, &my)) {
+                if (g_state == ST_GAME) game_mouse_click(mx, my);
+                else ui_mouse_click(mx, my);
+            }
+            int jk = ui_poll_joystick();
+            if (jk) ui_key(jk);
+        }
         if (g_state == ST_GAME) {
             acc += dt;
             int ticks = 0;
@@ -264,6 +328,7 @@ int main(int argc, char **argv) {
 
     SDL_StopTextInput();
     cfg_save_file();
+    if (g_joy) { SDL_JoystickClose(g_joy); g_joy = NULL; }
     sound_close_audio();
     SDL_DestroyTexture(g_tex);
     SDL_DestroyRenderer(g_ren);

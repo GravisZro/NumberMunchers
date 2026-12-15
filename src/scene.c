@@ -104,7 +104,10 @@ static int execute_thread(SceneScript *s, SceneThread *t) {
         if (len < 2 || !avail(s, t->position, len)) return 0;
         size_t p = t->position + 2;
         switch (op) {
-        case 0x00: return 0;
+        case 0x00:
+            /* Original command interpreter treats opcode 0 as a no-op/advance. */
+            t->position += len;
+            break;
         case 0x01:
             if (len != 4) return 0;
             t->position += len;
@@ -140,18 +143,26 @@ static int execute_thread(SceneScript *s, SceneThread *t) {
         case 0x04:
             if (len != 4) return 0;
             t->actor.frame = word(s->script, p);
+            if (s->frame_count > 0) {
+                t->actor.frame %= s->frame_count;
+                if (t->actor.frame < 0) t->actor.frame += s->frame_count;
+            }
             t->dirty = 1;
             t->position += len;
             break;
         case 0x05:
             if (len != 2) return 0;
             t->actor.frame++;
+            if (s->frame_count > 0 && t->actor.frame >= s->frame_count)
+                t->actor.frame = 0;
             t->dirty = 1;
             t->position += len;
             break;
         case 0x06:
             if (len != 2) return 0;
             t->actor.frame--;
+            if (s->frame_count > 0 && t->actor.frame < 0)
+                t->actor.frame = s->frame_count - 1;
             t->dirty = 1;
             t->position += len;
             break;
@@ -264,6 +275,17 @@ void scene_tick(SceneScript *s) {
     }
     for (int i = 0; i < s->thread_count; i++) {
         s->actors[i] = s->threads[i].actor;
+    }
+    /* Layer ordering (opcode 0x0c): stable ascending layer, lower layers
+       painted first. */
+    for (int i = 1; i < s->thread_count; i++) {
+        SceneActor key = s->actors[i];
+        int j = i - 1;
+        while (j >= 0 && s->actors[j].layer > key.layer) {
+            s->actors[j + 1] = s->actors[j];
+            j--;
+        }
+        s->actors[j + 1] = key;
     }
     s->actor_count = s->thread_count;
     s->finished = s->valid && s->thread_count > 0;
