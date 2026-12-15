@@ -34,8 +34,9 @@ original executable and resource files in `original/`.
 * `src/scene.c` – recovered SCPT cartoon script VM (threads, movement, frame
   changes, waits, loops, synchronization, baked retain layers, callbacks).
 * `src/sound.c`, `src/opl_emu.cpp` – recovered MECC GSND/PSND/ADLI sequencer,
-  continuous YM3812/OPL playback using the `ymfm` submodule (BSD-3-Clause) and
-  PC-speaker synthesis.
+  continuous OPL2 playback using the Nuked OPL3 core from DOSBox Staging
+  (`other/dosbox-staging/src/libs/nuked/`, LGPL-2.1-or-later) configured in
+  DOSBox's OPL2 mode, and PC-speaker synthesis.
 * `src/main.c` – SDL2 front-end, 60 Hz fixed-step loop, key mapping.
 
 ## Build & run

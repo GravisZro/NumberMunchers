@@ -6,7 +6,7 @@
 #include <math.h>
 #include <stdio.h>
 
-/* C interface to the ymfm YM3812 wrapper in opl_emu.cpp. */
+/* C interface to the DOSBox Staging Nuked OPL3 wrapper in opl_emu.cpp. */
 void *nm_opl_create(void);
 void nm_opl_destroy(void *);
 void nm_opl_reset(void *);
@@ -413,17 +413,14 @@ static int is_score_track(uint8_t idx) {
 }
 
 static void append_launch_writes(MeccSound *s, uint8_t channel) {
-    /* 0x16d5 launch sequence.  The original ends with B0+ch=0x20 while the
-       new track has not written A0/frequency yet; on OPL2 a zero-frequency
-       key-on is silent, but ymfm's feedback generator self-oscillates at
-       near-Nyquist when a loud FM patch is applied (cutscene 2 / ADLI bank
-       0x0d tracks 3/4 rest for ~10 s before their first note).  Keep the
-       channel keyed off at launch; the first note command writes A0 and
-       key-on normally. */
-    static const uint8_t order[5] = {0x60, 0x63, 0x80, 0x83, 0xb0};
-    static const uint8_t vals[5] = {0xff, 0xff, 0xff, 0xff, 0x00};
+    /* Complete original 0x16d5 launch sequence, including the final
+       zero-frequency key-on write B0+ch=0x20.  Nuked OPL3 (DOSBox Staging)
+       models the OPL2 silent zero-frequency key-on correctly, unlike ymfm's
+       feedback limit-cycle oscillation. */
+    static const uint8_t order[6] = {0x60, 0x63, 0x80, 0x83, 0xb0, 0xb0};
+    static const uint8_t vals[6] = {0xff, 0xff, 0xff, 0xff, 0x00, 0x20};
     uint8_t o = operator_offsets[channel];
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 6; i++) {
         uint8_t reg = order[i] == 0xb0 ? (uint8_t)(0xb0 + channel) : (uint8_t)(order[i] + o);
         OplWrite *p = (OplWrite *)realloc(s->writes, (size_t)(s->write_count + 1) * sizeof(OplWrite));
         if (!p) return;
@@ -607,7 +604,7 @@ static void decode_adli_conductor(const uint8_t *res, size_t size,
         uint32_t dur = tick_ms(d.ticks);
         if (dur > max_ms) max_ms = dur;
         /* Remove the five-channel reset preamble; launch writes above carry
-           the 0x16D5 reset sequence with the channel left keyed off. */
+           the complete original 0x16D5 sequence including both B0 writes. */
         int start = d.write_count >= 5 ? 5 : 0;
         if (d.write_count < 5) { ok = 0; free(d.writes); free(d.speaker); break; }
         for (int k = start; k < d.write_count; k++) {
@@ -674,7 +671,7 @@ typedef struct {
 } ScheduledSpeaker;
 
 static SDL_AudioDeviceID g_dev = 0;
-static uint32_t g_rate = 49715;       /* YM3812 native sample rate/timeline */
+static uint32_t g_rate = 49716;       /* OPL2 sample rate/timeline (DOSBox Staging) */
 static uint32_t g_output_rate = 49715;/* opened SDL device rate */
 static int16_t g_rs_prev = 0, g_rs_curr = 0;
 static double g_rs_phase = 0.0;

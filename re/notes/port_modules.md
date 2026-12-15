@@ -264,7 +264,7 @@ assembly routines.
     name entry if qualified (score >= 50).
   * controls: arrows / IJKM / A,Z; Space munch; Enter pause; Esc quit prompt.
 
-## 4. Sound and music (`src/sound.c`, `src/opl_emu.cpp`, `ymfm` submodule)
+## 4. Sound and music (`src/sound.c`, `src/opl_emu.cpp`, DOSBox Staging Nuked OPL3)
 
 * **Embedded original resources**
   * `NM.RES` `GSND`, `PSND` and the five `ADLI` banks stay compiled into
@@ -290,9 +290,11 @@ assembly routines.
     original 50 ms, submits stream 1 (or stream 2 on enabling).  Alt+P follows
     the original asymmetric branch: switching to speaker with music enabled
     stops all channels; switching back only restarts demo music in state 2.
-* **Continuous YM3812 playback**
-  * `src/opl_emu.cpp` wraps the `ymfm` YM3812 core from the `ymfm` submodule
-    clocked at 3,579,545 Hz (~49,715 Hz native rate).
+* **Continuous OPL2 playback**
+  * `src/opl_emu.cpp` wraps the Nuked OPL3 core from DOSBox Staging
+    (`other/dosbox-staging/src/libs/nuked/`), configured as DOSBox's
+    `OplMode::Opl2` (49,716 Hz, `OPL3_Reset` + DOSBox tone-generator init,
+    buffered register writes, mono left output).
   * `src/sound.c` runs one continuously clocked chip: channel 0 receives
     replaceable gameplay effects while the conductor stream 16 (`GSND 16`,
     8 tracks on channels 1..8, 7,680 ticks = 105,431 ms) loops in the
@@ -324,11 +326,10 @@ assembly routines.
     ones on the same channel.  The five bank scores are 17516/18368/19191/
     26495/19562 ms and are played once (tracks end with opcode 0x88).
   * OPL init writes the original driver's `REG 01h=20h` (waveform select
-    enable), `REG 08h=00h` and `REG BDh=00h`.  The 0x16D5 track-launch reset
-    sequence leaves the channel keyed off instead of writing a zero-frequency
-    key-on (`B0=20h`) before the track's first note; this avoids a ymfm
-    feedback limit-cycle buzz during the long pre-note rests in cutscene 2
-    while first notes still key on normally.
+    enable), `REG 08h=00h` and `REG BDh=00h`.  The complete original 0x16D5
+    track-launch reset sequence is emitted, including the final
+    zero-frequency key-on (`B0=20h`); Nuked OPL3 models this OPL2 behavior as
+    silent.
   * Streams 4/5: periodic Time Out square activates/expires.  The recurring
     safe-zone jobs (`DS:069c` limits `2,2,2,2,2,2,2,1,1,1,1,1`, `DS:06b4`
     initially active `1,1,1,0,...`, random(0,210)+210 periods, interior 3x4
