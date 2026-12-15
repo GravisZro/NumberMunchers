@@ -2,7 +2,7 @@
 #define NM_SOUND_H
 #include <stdint.h>
 
-/* Reconstructed MECC resident sound driver (0x10d20 / 0x6260) and the
+/* Reconstructed MECC resident sound driver (module 0x00000 / wrapper 0x10d20) and the
    MECC GSND/PSND/ADLI bytecode sequencer.  All music/sound data comes from
    the embedded original NM.RES arrays in assets.c. */
 

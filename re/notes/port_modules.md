@@ -3,7 +3,10 @@
 The playable SDL2 reconstruction in `src/` is driven directly by the disassembly
 in `re/disasm/modules/` and by the original MECC resources compiled into C
 arrays (`src/assets.c`).  This note records which original routines each C
-module reproduces and the exact constants/coordinates used.
+module reproduces and the exact constants/coordinates used.  See
+`re/notes/audit.md` for the full module-by-module audit and the list of
+remaining gaps (screen/cutscene transition wipes, mouse, joystick hardware
+input, and Set Content modal/help/cancel behavior).
 
 ## 1. Graphics primitives and resources (`src/gfx.c`, `src/assets.c`)
 

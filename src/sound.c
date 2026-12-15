@@ -24,7 +24,7 @@ int g_sound_driver_ok = 1;
 static int g_adli_bank_id = 0;
 
 /* ------------------------------------------------------------------ */
-/* MECC GSND/PSND/ADLI bytecode decoder (0x6260 sequencer)            */
+/* MECC GSND/PSND/ADLI bytecode decoder (sequencer in module 0x00000) */
 /* ------------------------------------------------------------------ */
 
 typedef struct {
