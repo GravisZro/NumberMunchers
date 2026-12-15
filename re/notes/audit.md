@@ -59,7 +59,7 @@ the gaps above.
 | Module | Original role | C mapping / audit status |
 |---|---|---|
 | `00000` | Turbo C startup/CRT plus **MECC GSND/PSND/ADLI sequencer** (`0x930..0x153e`) and runtime helpers | Sound bytecode decoder/port in `src/sound.c` (all streams 0..16 and scene scores verified); startup/CRT replaced by `main.c`/libc. Documentation address `0x6260` is wrong. |
-| `06260` | PCX Programmer's Toolkit animation/actor/scene interpreter (`0x626:0/4b/232/567`) | Scene data/VM in `src/scene.c`, compositor/renderer in `src/game.c`. Semantics ported, not the PCX toolkit internals. |
+| `06260` | PCX Programmer's Toolkit animation/actor/scene interpreter (`0x626:0/4b/232/567`) | Scene data/VM in `src/scene.c`, compositor/renderer in `src/game.c`. Semantics broadly ported, not the PCX toolkit internals; see latent opcode/frame-wrap/layer/paint-order differences below. |
 | `07480` | MECC disk/copy-protection/network/member file checks and error prompts | Intentionally replaced by embedded assets; no disk/copy-protection flow in C. |
 | `07a90` | DOS critical-error/file helper wrapper | Platform error handling replaced by libc/SDL2. |
 | `07e70` | Core gameplay entities, scoring, jobs, troggles, safe zones, demo controller | Ported to `src/game.c` (verified function-level mapping, including helpers `0x7fd4`, `0x8878`, `0x8b14`, `0x8eef`, `0x9220`, `0x9789`, etc.). |
@@ -68,7 +68,7 @@ the gaps above.
 | `0b5f0` | Mouse/keyboard input library: INT 33h mouse show/hide/poll/button/hit-test, key translation | Keyboard replaced by SDL2 in `main.c`/`ui.c`/`game.c`; **mouse support missing**. |
 | `0bc90` | Config load/default/save/validation and error UI, `nm.cfg`, `nomouse` handling | Core load/save/defaults in `src/data.c`; DOS error dialogs and some environment/config behaviors omitted. |
 | `0c5b0` | Mode names, Hall-of-Fame name formatting, play-again prompt helpers | Ported in `src/ui.c`/`src/game.c`. |
-| `0c9a0` | Startup graphics/resource initialization, timer/speed calibration, version/logo draw | `src/ui.c`, `src/main.c`, `src/gfx.c`, assets. Logo animation ported; CPU-bound original animation is stepped at 60 Hz by design. |
+| `0c9a0` | Startup graphics/resource initialization, CPU-speed detection (`0xc9ad`), hardware/error checks and version/logo draw | `src/ui.c`, `src/main.c`, `src/gfx.c`, assets. Logo animation ported; CPU-bound original animation is stepped at 60 Hz by design. CPU speed mode (8/6 vs 12/10 px) and fatal/CGA error paths are omitted. |
 | `0d050` | Top-level input/event dispatcher, key-to-action mapping, Alt+S/M/P shortcuts, **mouse event branch** | Keyboard/Alt shortcuts in `main.c`/`ui.c`/`game.c`; **mouse branch missing**. |
 | `0d330` | Keyboard interrupt hook / hotkey trap | Replaced by SDL2 event loop. |
 | `0d430` | Generic widget/list/button/scroll/edit library with mouse hit-testing and drag support | C uses hand-coded screen lists/drawers. Keyboard selection works for main screens; mouse/widget scrolling/drag/hit-test and some focus behaviors are missing. |
@@ -178,6 +178,35 @@ These concrete mismatches were found by comparing individual routines:
     not carry this state explicitly (it relies on demo/game separation).
   - C allows any key to skip a cutscene; original completion is driven by the
     script/animation/time state.
+  - Teardown in C stops sound and calls `next_level()` immediately; original
+    restores flags/resources/palette, unloads/reloads sound banks and waits the
+    15/50-tick intervals before scheduling the next action.
+
+- **Scene VM (`0x06260` / `src/scene.c`)**
+  - Opcode `0x00` is a no-op/advance in the original command interpreter; C
+    treats it as fatal/end (latent for shipped SCPT scripts).
+  - Ops `0x04/0x05/0x06` lack original modulo-frame-count wrapping
+    (`actor+0x62..0x66`), so an out-of-range frame silently fails to draw.
+  - Opcode `0x0c` layer is stored but ignored by the C compositor; original
+    frame metadata, cached rectangles, paint order/layer semantics and baked
+    arrays from opcode `0x0e` are not reproduced exactly.
+  - Scene clock is exactly 6/60 s = 10 Hz vs original 3 PIT ticks ≈ 9.71 Hz.
+
+- **Startup/config/input edge behavior (`0x0bc90`, `0x0c9a0`, `0x0c5b0`,
+  `0x0d050`, `0x0d430`, `0x0ea20`, `0x0a7e0`)**
+  - C omits CPU-speed detection (`0xc9ad`): original selects 8/6 px movement
+    speeds on slow machines vs 12/10 px; C always uses 12/10.
+  - Config error/repair, save-failure/write-protect dialogs and some `.CFG`
+    path/validation behavior are omitted; save failures are silent.
+  - Quit prompt ignores keys other than Y/N/Esc, while original defaults to
+    `'n'` and any non-Y cancels; C's custom box/extra `Y = yes N = no` text is
+    not original.
+  - Text-box flag `0x20`, generic modal wait/input and virtual mouse cursor
+    paths in `0x0a7e0` are simplified/omitted.
+  - C key mapping adds extra aliases (`A/Z/L` etc.) beyond original mapping;
+    SDL key repeat is ignored.
+  - C does not implement config calibration byte persistence for joystick
+    fields (`0x86..0x8c`).
 
 ## Detailed gap evidence
 
