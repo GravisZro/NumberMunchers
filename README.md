@@ -8,16 +8,8 @@ original executable and resource files in `original/`, based on the game from
 
 ```sh
 cmake -S . -B build
-cmake --build build -j
+cmake --build build
 ./build/nm
-```
-
-Static 64-bit Windows cross-build (MinGW-w64, static SDL2/CRT/C++):
-
-```sh
-cmake -S . -B build-win64 -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.cmake -DCMAKE_BUILD_TYPE=Release
-cmake --build build-win64 -j
-# output: build-win64/nm.exe
 ```
 
 ## Gameplay
