@@ -23,14 +23,29 @@ behavior in the disassembly has a 1:1 C equivalent**.  The material gaps are:
    dialog (`0x141e4`), F1 Help (`0x150e1`), Enter-accept save/apply and
    Escape-cancel/restore semantics (`0x1456d`, `0x15c0c`), and the original
    range-field workflow.
-6. Several other UI flows are semantic reimplementations rather than exact
+6. **Gameplay/logic discrepancies found at function level** (`0x0f710`,
+   `0x10560`, `0x11080`, `0x12180`):
+   - prime decoy index range is off by one; equality/inequality randomization
+     and Challenge double-selection differ from assembly;
+   - explanation/eaten modal text, example factorization line, line breaks and
+     coordinates differ;
+   - cell-flag cleanup after render retains `0x20/0x80` flags instead of the
+     original `&= 0x40` clear;
+   - Hall-of-Fame new-entry highlight (`[0x154a]`) and `wait_space` behavior
+     are missing;
+   - quit-confirm dialog is custom and includes text absent from original
+     strings.
+7. Several other UI flows are semantic reimplementations rather than exact
    ports (generic widget library `0x0d430`, confirmation dialogs, exact
    scheduler timing and PCX animation replacement).
-7. VGA-only assets are embedded; CGA/EGA fallback paths selected by `0x61be`
+8. The global scene-bank sound shift `[0x138a]+3` in `0x10d2b` applies to all
+   ordinary sound events while a scene bank is active; C only applies `+3`
+   manually to scene opcode-0D callbacks.
+9. VGA-only assets are embedded; CGA/EGA fallback paths selected by `0x61be`
    are not reproduced.
-8. The note in `src/sound.c`/`src/sound.h` that the sound sequencer is at
-   `0x6260` is a documentation error: `0x6260` is the PCX animation library.
-   The MECC sound sequencer lives inside module `0x00000` (roughly
+10. The note in `src/sound.c`/`src/sound.h` that the sound sequencer is at
+   `0x6260` was a documentation error (fixed): `0x6260` is the PCX animation
+   library. The MECC sound sequencer lives inside module `0x00000` (roughly
    `0x0930..0x153e`), plus wrapper `0x10d20`.
 
 `./build/nm --selftest` passes, but it only exercises basic board modes,
@@ -101,6 +116,68 @@ disassembly and are mapped as follows:
 | `24f50`, `24f90`, `24fb0`, `24fe0`, `25010`, `25030`, `25070`, `25090`, `25180`, `251a0`, `25420`, `25470`, `259e0`, `259f0`, `25a80`, `25ac0`, `25de0`, `25e60`, `25ea0`, `25ed0` | Turbo C string/memory/printf/stdio runtime | Replaced by libc. |
 | `25f00`, `26060`, `260c0`, `260d0`, `260e0`, `26170`, `26220`, `26240`, `26270`, `262e0`, `26300`, `26330`, `263c0`, `26450`, `26460`, `26500`, `26520`, `26560`, `26700`, `268d0`, `268e0`, `26910`, `26940`, `26970`, `269f0`, `26a90`, `26ad0`, `26af0`, `26b30`, `26b60`, `26bd0`, `26c00`, `26f50`, `26f80`, `27240`, `272e0` | Turbo C conio/cursor/ctype/time/DOS/sound/case helpers | Replaced by libc/SDL2. (`26170:2` is the original calibrated delay used by cutscene transition code.) |
 | `27340` | Loaded DGROUP data/strings | Game data/resources extracted to `assets.c`; strings/tables recovered into `re/notes`/C constants. |
+
+## Additional function-level findings
+
+These concrete mismatches were found by comparing individual routines:
+
+- **Cell generation (`0x0f710` / `src/game.c`)**
+  - Prime decoy at `0xff53` calls `rand(0, max_idx-1)` (indices `0..max_idx-2`);
+    C uses `nm_rand(0, maxi)` (indices `0..maxi-1`) and can emit wrong decoy
+    values.
+  - `0xfb16` randomizes `ineq_rel` whenever `mode != 4` **or**
+    `target[4] != 1`; C updates it only for `mode == 4`, consuming fewer RNG
+    values and potentially leaving stale relation state.
+  - Challenge mode is randomized twice at game start in C (`game_start` then
+    `next_level`), compared with one selection at `0xfad9`.
+  - `next_level` caps board regeneration at 100 attempts; original loops until
+    at least two positive cells exist.
+  - C clamps/fills malformed config values (`max_mult`, empty operation masks)
+    that the original trusts.
+
+- **Explanation/eaten modals (`0x10560` / `src/game.c`)**
+  - Prime modal lacks the `The number "N" is not prime.` prefix and the
+    `Example:` factorization line (`0x10b8b`).
+  - Equality/inequality modal does not format the actual cell expression and
+    expected result via `0x103f6`; C uses generic fallback wording.
+  - Eaten modal is two lines in the original (`... eaten by a` / `Trogglus
+    <species>.`) and has separate normal/demo vertical coordinates (88/98 vs
+    93/103); C draws one line at y=93 every time.
+  - Prompt string in original is `Press SPACE BAR to continue` (no period),
+    centered with `164 - width/2`; C adds a period and centers with
+    `160 - width/2`.
+
+- **Board rendering/flag lifecycle (`0x11080`, `0x117a0`)**
+  - Original dirty-cell renderer blacks out flag `0xa0` cells and at end clears
+    cell flags to `0x40` (`cell_flags &= 0x40`); C redraws everything and only
+    clears `0x10|0x08`, retaining `0x20/0x80` across frames.
+  - C quit-confirm box `(40,80)-(280,118)` and added `Y = yes    N = no` are not
+    the original dialog drawing/text.
+  - Lives icon fallback frame when state is outside 1..3 differs from original
+    direct `15 + state`.
+  - Info-page sprite metadata is drawn through `gfx_draw_btmp_frame` without
+    the original `0x120d2 -> 0x11f26` board-clipping path (latent while all
+    metadata lies inside the board).
+
+- **Hall of Fame (`0x12180` / `src/ui.c`)**
+  - Original Hall-of-Fame display compares each score against `[0x154a]` and
+    highlights/inverts the newly inserted entry; C has no new-entry argument
+    or highlight behavior.
+  - `ui_enter_hall(mode, wait_space)` ignores `wait_space`; original
+    distinguishes the `arg == 7` waiting/footer path from any-key mode.
+
+- **Sound scene-bank behavior (`0x10d20` / `src/sound.c`)**
+  - While `DS:138a` is set, `0x10d2b` adds `+3` to **all** ordinary sound
+    events (`(id & 0x7f)`); C only adds `+3` manually to scene opcode-0D
+    callbacks.
+  - C ignores music-class events other than streams 16/38, whereas the
+    original forwards `id & 0x7f` to the driver.
+
+- **Cutscene gate (`0x0f101` / `src/game.c`)**
+  - Original checks `0x5aab` before entering the level%3 cartoon path; C does
+    not carry this state explicitly (it relies on demo/game separation).
+  - C allows any key to skip a cutscene; original completion is driven by the
+    script/animation/time state.
 
 ## Detailed gap evidence
 
