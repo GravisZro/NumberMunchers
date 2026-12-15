@@ -23,8 +23,11 @@ original executable and resource files in `original/`.
 * `src/data.c` – original difficulty/troggle/scoring/board tables, MECC config
   layout, Hall of Fame storage.
 * `src/ui.c` – title, main menu, prompts, Information/Instructions pages,
-  mode/Hall of Fame select, Hall of Fame, Options screens, name entry.
-* `src/game.c` – game board/HUD/entity rendering and gameplay logic.
+  mode/Hall of Fame select, Hall of Fame, Options screens, name entry, and the
+  30-second title-menu idle timer that enters attract/demo mode.
+* `src/game.c` – game board/HUD/entity rendering, gameplay logic, recurring
+  safe-zone/Time Out jobs, and the attract/demo auto-player and transitions
+  (board → terminal feedback → hold → Wipe → Hall → Wipe → logo → next board).
 * `src/sound.c`, `src/opl_emu.cpp` – recovered MECC GSND/PSND/ADLI sequencer,
   continuous YM3812/OPL playback (vendored BSD-3-Clause `ymfm` in
   `third_party/ymfm`) and PC-speaker synthesis.

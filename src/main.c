@@ -87,6 +87,27 @@ static void run_selftest(void) {
     printf("hof insert pos=%d count=%d name=%s score=%u\n",
            pos, cnt, list[0].name, list[0].score);
     if (!sound_selftest()) { printf("selftest failed: sound decode\n"); exit(1); }
+    /* Attract/demo: 30-second title-menu idle enters demo, any key exits. */
+    cfg_set_defaults();
+    nm_seed_rng(12345);
+    ui_init();
+    ui_enter_menu();
+    ui_update(31.0);
+    if (g_state != ST_GAME || !game_attract_active()) {
+        printf("selftest failed: attract entry\n");
+        exit(1);
+    }
+    for (int t = 0; t < 6000; t++) {
+        game_update(1);
+        if ((t % 37) == 0) game_draw();
+    }
+    int demo_boards_ok = game_attract_active() != 0;
+    game_key(K_SPACE);
+    if (!demo_boards_ok || g_state != ST_MENU || game_attract_active()) {
+        printf("selftest failed: attract run/exit\n");
+        exit(1);
+    }
+    printf("attract demo ok: idle 30s -> demo -> key exits to menu\n");
     /* Config difficulty preset test */
     cfg_set_defaults();
     printf("selftest ok\n");
@@ -136,10 +157,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
         return 1;
     }
-    if (sound_open_audio()) {
-        /* Original attract score GSND 16 (event 0x90) begins at startup. */
-        sound_event(0x90);
-    } else {
+    if (!sound_open_audio()) {
         fprintf(stderr, "Audio unavailable (continuing silently): %s\n", SDL_GetError());
     }
     int scale = 2;
@@ -173,13 +191,23 @@ int main(int argc, char **argv) {
                     if (ev.key.keysym.sym == SDLK_s) { sound_event(0x3e8); continue; }
                     if (ev.key.keysym.sym == SDLK_m) {
                         sound_event(0x3e9);
-                        if (g_music_enabled && g_state != ST_GAME) sound_event(0x90);
+                        if (game_attract_active()) {
+                            /* Alt+M rejoins the selector dispatcher, which
+                               exits Demo from states 1..3 and stops audio. */
+                            game_key(0);
+                        } else if (g_music_enabled && game_attract_wants_score()) {
+                            sound_event(0x90);
+                        }
                         continue;
                     }
                     if (ev.key.keysym.sym == SDLK_p) {
                         sound_toggle_speaker();
-                        if (!g_speaker_effects && g_music_enabled && g_state != ST_GAME)
+                        if (game_attract_active()) {
+                            game_key(0);
+                        } else if (!g_speaker_effects && g_music_enabled &&
+                                   game_attract_wants_score()) {
                             sound_event(0x90);
+                        }
                         continue;
                     }
                 }
@@ -193,6 +221,7 @@ int main(int argc, char **argv) {
         double dt = (double)(now - last) / (double)freq;
         last = now;
         if (dt > 0.25) dt = 0.25;
+        ui_update(dt);
         if (g_state == ST_GAME) {
             acc += dt;
             int ticks = 0;

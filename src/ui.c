@@ -29,6 +29,7 @@ int g_running = 1;
 static int g_prompt_return = ST_MENU;
 static int g_erase_target = -1;
 static int g_info_cancel = 0;
+static double g_attract_idle = 0.0;
 
 static const char *main_menu_items[5] = {
     " Play Number Munchers ", " Hall of Fame ", " Information ", " Options ", " Quit "
@@ -186,12 +187,28 @@ void ui_init(void) {
 
 void ui_enter_title(void) {
     g_state = ST_TITLE;
-    sound_event(0x90); /* resume original intro/attract score on title */
+    g_attract_idle = 0.0;
 }
 
 void ui_enter_menu(void) {
     g_state = ST_MENU;
     g_menu_sel = 1;
+    g_attract_idle = 0.0;
+}
+
+/* Original title-menu idle timeout: 30 seconds without input enters the
+   auto-playing attract/demo mode (main-screen action 2 / 0x89ad). */
+void ui_update(double dt) {
+    if (g_state != ST_MENU) {
+        g_attract_idle = 0.0;
+        return;
+    }
+    if (dt > 0.0) g_attract_idle += dt;
+    if (g_attract_idle >= 30.0) {
+        g_attract_idle = 0.0;
+        g_state = ST_GAME;
+        game_start_demo();
+    }
 }
 
 void ui_enter_mode_select(int initial_mode) {
@@ -322,8 +339,9 @@ static void draw_hof_select(void) {
     }
 }
 
-static void draw_hall(void) {
-    int mode = g_hof_sel;
+static void draw_hall_mode(int mode, int attract) {
+    const NmPcx *hall_pcx = nm_get_pcx(0x1773);
+    if (hall_pcx) memcpy(g_pal, hall_pcx->palette, 768);
     gfx_draw_pcx_full(0x1773);
     char title[256];
     const char *mn = nm_mode_names[mode];
@@ -358,8 +376,23 @@ static void draw_hall(void) {
             gfx_draw_text(319 - 57 - sw, y, score, 0, 8);
         }
     }
-    /* footer at y=185 centered */
-    draw_text_box(0x140, 190, 0, 3, 0, " Press Space Bar to continue.");
+    /* footer at y=185 centered: demo uses any-key prompt, browser uses Space */
+    if (attract)
+        draw_text_box(0x140, 190, 0, 3, 0, "Press a key for Muncher Menu");
+    else
+        draw_text_box(0x140, 190, 0, 3, 0, " Press Space Bar to continue.");
+}
+
+static void draw_hall(void) {
+    draw_hall_mode(g_hof_sel, 0);
+}
+
+void ui_draw_attract_hall(int mode) {
+    draw_hall_mode(mode, 1);
+}
+
+void ui_draw_attract_splash(void) {
+    draw_title();
 }
 
 static void draw_info(void) {
@@ -700,6 +733,7 @@ void ui_key(int key) {
         ui_enter_menu();
         break;
     case ST_MENU:
+        g_attract_idle = 0.0;
         if (key == K_UP) g_menu_sel = (g_menu_sel <= 1) ? 5 : g_menu_sel - 1;
         else if (key == K_DOWN) g_menu_sel = (g_menu_sel >= 5) ? 1 : g_menu_sel + 1;
         else if (key == K_ENTER || key == K_SPACE) {
@@ -920,3 +954,6 @@ void ui_text_input(const char *s) {
         }
     }
 }
+
+
+/* Attract/demo helpers are implemented above via draw_hall_mode/draw_title. */

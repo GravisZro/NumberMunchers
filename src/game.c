@@ -407,6 +407,13 @@ static int g_attract_wipe_frame;
 static int g_attract_wipe_collision;
 static int g_attract_wipe_steps;
 
+/* Recurring safe-zone/"Time out" square jobs (DS:069c / 0x8cc8 / 0x9937). */
+static int g_pending_safe_count;
+static int g_pending_safe_active[2];
+static int g_pending_safe_period[2];
+static int g_pending_safe_cell[2];
+static const int nm_safe_job_limit[12] = {2,2,2,2,2,2,2,1,1,1,1,1};
+
 static int cell_x(int c) { return nm_cell_bounds[c][1]; }
 static int cell_y(int c) { return nm_cell_bounds[c][0]; }
 static int cell_row(int c) { return c / 6; }
@@ -1416,6 +1423,50 @@ static int orig_ticks_to_60hz(int t) {
     return (int)((double)t * 60.0 / 29.1375336 + 0.5);
 }
 
+/* 0x895e: safe-zone cell selector: row random(0,3)+1, column random(0,4)+1
+   (upper-exclusive, interior 3x4), skipping already-protected cells. */
+static int choose_safe_zone_cell_895e(void) {
+    for (;;) {
+        int row = nm_rand(0, 3) + 1;
+        int col = nm_rand(0, 4) + 1;
+        int cell = row * 6 + col;
+        if (!g_game.safe_zone[cell]) return cell;
+    }
+}
+
+/* 0x9937: recurring safe-zone/"Time out" square callback (Job handler 6).
+   arg/active==0: marker inactive, timer expiry activates it (stream 4,
+   displacing overlapping Troggles with stream 11).
+   arg/active==1: marker active, timer expiry deactivates it (stream 5). */
+static void safe_zone_handler_9937(int idx) {
+    Job *j = job_find(12 + idx);
+    if (!j) return;
+    if (j->arg == 1) {
+        int cell = j->extra;
+        if (cell >= 0 && cell < NCELLS) {
+            g_game.safe_zone[cell] = 3; /* one-frame fade marker */
+            mark_cell_a15d(cell);
+        }
+        j->extra = -1;
+        j->arg = 0;
+        sound_event(5);
+        return;
+    }
+    int cell = choose_safe_zone_cell_895e();
+    g_game.safe_zone[cell] = 1;
+    j->extra = cell;
+    j->arg = 1;
+    mark_cell_a15d(cell);
+    for (int i = 1; i <= g_troggle_count; i++) {
+        if (!overlap_troggle_cell_8277(cell, i)) continue;
+        species_cell_effect_81de(i);
+        if (!board_clear_check_a183()) return;
+        troggle_leave_92dd(i);
+        sound_event(11); /* 0x99fc: safe-zone displacement */
+    }
+    sound_event(4); /* 0x9a2f: Time Out square activates */
+}
+
 /* 0x85c1: attract demo action chooser (job 7, selector 5). */
 static void attract_controller_85c1(void) {
     Job *j = job_find(7);
@@ -1463,6 +1514,17 @@ static void start_level_jobs(int start_cell) {
     g_msg_modal = 0;
     g_speed_x = 12;
     g_speed_y = 10;
+
+    /* Physical job order: safe zones (IDs 12+), player ID 4, Troggles 1..N,
+       fixed controllers, then demo ID 7. */
+    for (int i = 0; i < g_pending_safe_count; i++) {
+        int active = g_pending_safe_active[i];
+        int cell = g_pending_safe_cell[i];
+        if (active && cell >= 0 && cell < NCELLS) g_game.safe_zone[cell] = 1;
+        job_add(12 + i, 6, active ? 1 : 0, 2,
+                g_pending_safe_period[i], g_pending_safe_period[i],
+                active ? cell : -1);
+    }
 
     Entity *m = &g_game.entities[0];
     memset(m, 0, sizeof(*m));
@@ -1565,6 +1627,9 @@ static void scheduler_tick(void) {
         case 5:
             if (id == 7) attract_controller_85c1();
             break;
+        case 6:
+            if (id >= 12 && id <= 13) safe_zone_handler_9937(id - 12);
+            break;
         default:
             break;
         }
@@ -1613,23 +1678,27 @@ static void next_level(void) {
         attempts++;
     } while (correct_count < 2 && attempts < 100);
     memset(g_game.safe_zone, 0, sizeof(g_game.safe_zone));
+    int d = g_game.diff_index;
+    if (d < 0) d = 0;
+    if (d > 11) d = 11;
+    /* 0x8cc8 / initializeSafeZones runs BEFORE the player initializer:
+       each recurring safe-zone job draws one fixed random(0,210)+210 period
+       (210..419 original ticks); seeded-active jobs then draw their cell via
+       row random(0,3)+1, column random(0,4)+1. */
+    g_pending_safe_count = nm_safe_job_limit[d];
+    if (g_pending_safe_count > 2) g_pending_safe_count = 2;
+    int initially_active = nm_safe_zone_count[d];
+    for (int i = 0; i < g_pending_safe_count; i++) {
+        int period = orig_ticks_to_60hz(nm_rand(0, 210) + 210);
+        g_pending_safe_period[i] = period;
+        int active = (i < initially_active);
+        g_pending_safe_active[i] = active;
+        g_pending_safe_cell[i] = active ? choose_safe_zone_cell_895e() : -1;
+    }
     int start = pick_inner_cell();
     g_game.cell_value[start] = 0;
     g_game.cell_text[start][0] = 0;
     g_game.cell_result[start] = 0;
-    int d = g_game.diff_index;
-    if (d < 0) d = 0;
-    if (d > 11) d = 11;
-    int safe_count = nm_safe_zone_count[d];
-    for (int s = 0; s < safe_count; s++) {
-        for (int tries = 0; tries < 100; tries++) {
-            int c = nm_rand(0, NCELLS);
-            if (!g_game.safe_zone[c] && c != start) {
-                g_game.safe_zone[c] = 1;
-                break;
-            }
-        }
-    }
     g_game.paused = 0;
     g_game.quit_confirm = 0;
     g_game.level_clear_timer = 0;
@@ -2007,7 +2076,7 @@ static void draw_vertical_text(int x, int y, const char *str, uint8_t color) {
     }
 }
 
-void game_draw(void) {
+static void game_draw_board_scene(int attract) {
     const NmPcx *menu = nm_get_pcx(0x1779);
     if (menu) memcpy(g_pal, menu->palette, 768);
     g_pal[0] = 0; g_pal[1] = 0; g_pal[2] = 121;
@@ -2026,8 +2095,13 @@ void game_draw(void) {
     gfx_draw_text(164 - rw / 2, 6, rbuf, white, 8);
 
     char lbuf[32];
-    snprintf(lbuf, sizeof(lbuf), "Level: %d", g_game.level);
-    gfx_draw_text(0, 6, lbuf, white, 8);
+    if (attract) {
+        /* Reference board HUD under demo: x=30 "Demo". */
+        gfx_draw_text(30, 6, "Demo", white, 8);
+    } else {
+        snprintf(lbuf, sizeof(lbuf), "Level: %d", g_game.level);
+        gfx_draw_text(0, 6, lbuf, white, 8);
+    }
 
     /* Cells */
     for (int c = 0; c < NCELLS; c++) {
@@ -2062,16 +2136,22 @@ void game_draw(void) {
     for (int c = 0; c < NCELLS; c++)
         g_game.cell_flags[c] &= ~(0x10 | 0x08);
 
-    /* Bottom HUD */
-    gfx_draw_text(0, 187, "Score: ", white, 8);
-    gfx_rect(50, 184, 114, 196, white);
-    char sbuf[32];
-    snprintf(sbuf, sizeof(sbuf), "%u", g_game.score);
-    gfx_draw_text(56, 187, sbuf, white, 8);
-    for (int i = 0; i < g_game.lives && i < 3; i++) {
-        int left = 148 + i * 44;
-        int icon_frame = 15 + (g_icon_state >= 1 && g_icon_state <= 3 ? g_icon_state : 2);
-        gfx_draw_btmp_frame(0x3ee, icon_frame, left, 179, left + 32, 199);
+    /* Bottom HUD: normal score/lives, demo footer prompt. */
+    if (attract) {
+        const char *demo_prompt = "Press a key for Muncher Menu";
+        int dw = (int)strlen(demo_prompt) * 8;
+        gfx_draw_text(160 - dw / 2, 187, demo_prompt, white, 8);
+    } else {
+        gfx_draw_text(0, 187, "Score: ", white, 8);
+        gfx_rect(50, 184, 114, 196, white);
+        char sbuf[32];
+        snprintf(sbuf, sizeof(sbuf), "%u", g_game.score);
+        gfx_draw_text(56, 187, sbuf, white, 8);
+        for (int i = 0; i < g_game.lives && i < 3; i++) {
+            int left = 148 + i * 44;
+            int icon_frame = 15 + (g_icon_state >= 1 && g_icon_state <= 3 ? g_icon_state : 2);
+            gfx_draw_btmp_frame(0x3ee, icon_frame, left, 179, left + 32, 199);
+        }
     }
 
     if (g_hide_level) {
@@ -2134,4 +2214,145 @@ void game_draw(void) {
         gfx_rect(20, 150, 300, 170, white);
         gfx_draw_text(x, 156, g_game.message, white, 8);
     }
+}
+
+
+/* ---------- attract/demo presentation (Wipes, Hall, logo) ---------- */
+
+static void attract_board_palette(void) {
+    const NmPcx *menu = nm_get_pcx(0x1779);
+    if (menu) memcpy(g_pal, menu->palette, 768);
+    g_pal[0] = 0; g_pal[1] = 0; g_pal[2] = 121;
+}
+
+/* Clean board-to-Hall Wipe frames recovered in the attract audit. */
+static void attract_draw_wipe_hall(void) {
+    attract_board_palette();
+    int f = g_attract_wipe_frame;
+    if (f == 0) {
+        game_draw_board_scene(1);
+        gfx_fill_rect(0, 192, 10, 194, 1);
+        gfx_fill_rect(0, 195, 10, 198, 1);
+        gfx_fill_rect(310, 195, 319, 198, 1);
+        gfx_fill_rect(0, 199, 319, 199, 1);
+    } else if (f <= 2) {
+        gfx_clear(1);
+    } else if (f == 3) {
+        gfx_clear(1);
+        gfx_fill_rect(160, 61, 170, 63, 0);
+        gfx_fill_rect(150, 64, 170, 73, 0);
+        gfx_fill_rect(150, 74, 180, 77, 0);
+        gfx_fill_rect(140, 78, 180, 87, 0);
+        gfx_fill_rect(140, 88, 190, 88, 0);
+        gfx_fill_rect(0, 89, 319, 199, 0);
+    } else if (f <= 5) {
+        gfx_clear(0);
+    } else {
+        ui_draw_attract_hall(g_game.mode);
+        /* Torn Hall scan: old navy/black bands over the drawer. */
+        gfx_fill_rect(0, 0, 319, 60, 0);
+        gfx_fill_rect(0, 61, 319, 73, 0);
+        gfx_fill_rect(135, 80, 181, 86, 3);
+        gfx_fill_rect(80, 120, 237, 126, 3);
+        gfx_fill_rect(80, 129, 234, 135, 3);
+        gfx_fill_rect(102, 185, 319, 188, 3);
+        gfx_fill_rect(128, 189, 319, 189, 3);
+        gfx_fill_rect(145, 190, 319, 190, 3);
+        gfx_fill_rect(152, 191, 319, 191, 3);
+    }
+}
+
+/* Hall-to-splash/logo Wipe: six measured intervals. */
+static void attract_draw_wipe_splash(void) {
+    attract_board_palette();
+    int f = g_attract_wipe_frame;
+    switch (f) {
+    case 0:
+        ui_draw_attract_hall(g_game.mode);
+        /* late cyan staircase over the Hall */
+        for (int i = 0; i < 12; i++)
+            gfx_fill_rect(0, 150 + i * 4, 319 - i * 20, 153 + i * 4, 1);
+        gfx_fill_rect(0, 198, 319, 199, 1);
+        break;
+    case 1:
+        gfx_clear(1);
+        break;
+    case 2:
+        gfx_clear(1);
+        gfx_fill_rect(140, 90, 179, 109, 0);
+        break;
+    case 3:
+        gfx_clear(1);
+        gfx_fill_rect(100, 60, 219, 139, 0);
+        break;
+    case 4:
+        gfx_clear(0);
+        break;
+    default:
+        gfx_clear(0);
+        /* pale bottom 16 rows (white in VGA palette) */
+        gfx_fill_rect(0, 184, 319, 199, 3);
+        break;
+    }
+}
+
+/* Splash/logo-to-next-board Wipe: nine measured intervals. */
+static void attract_draw_wipe_board(void) {
+    attract_board_palette();
+    int f = g_attract_wipe_frame;
+    switch (f) {
+    case 0:
+        ui_draw_attract_splash();
+        for (int i = 0; i < 10; i++)
+            gfx_fill_rect(0, 160 + i * 4, 319 - i * 24, 163 + i * 4, 1);
+        break;
+    case 1:
+    case 2:
+        gfx_clear(1);
+        break;
+    case 3:
+        gfx_clear(1);
+        gfx_fill_rect(140, 78, 179, 88, 0);
+        gfx_fill_rect(120, 89, 199, 109, 0);
+        gfx_fill_rect(100, 110, 219, 199, 0);
+        break;
+    case 4:
+    case 5:
+    case 6:
+        gfx_clear(0);
+        break;
+    case 7:
+        game_draw_board_scene(1);
+        gfx_fill_rect(0, 0, 319, 15, 0);
+        break;
+    default:
+        game_draw_board_scene(1);
+        gfx_fill_rect(0, 0, 319, 5, 0);
+        break;
+    }
+}
+
+void game_draw(void) {
+    if (g_attract_active) {
+        switch (g_attract_phase) {
+        case ATTRACT_WIPE_HALL:
+            attract_draw_wipe_hall();
+            return;
+        case ATTRACT_HALL:
+            ui_draw_attract_hall(g_game.mode);
+            return;
+        case ATTRACT_WIPE_SPLASH:
+            attract_draw_wipe_splash();
+            return;
+        case ATTRACT_SPLASH:
+            ui_draw_attract_splash();
+            return;
+        case ATTRACT_WIPE_BOARD:
+            attract_draw_wipe_board();
+            return;
+        default:
+            break;
+        }
+    }
+    game_draw_board_scene(g_attract_active ? 1 : 0);
 }

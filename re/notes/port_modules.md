@@ -267,17 +267,44 @@ assembly routines.
   * 7/8: correct/wrong munch chew starts (`0x8a69`/`0x8a76`).
   * 9: Troggle warning/retreat/caught actor installed (`0x8edb`).
   * 10: player-bite terminal removes Muncher (`0x9dd4`).
-  * 11: Troggle retires from safe zone or as cannibal victim
-    (`0x9e58`, `0x9f93`, `0x9fde`; timeout-square displacement branch
-    `0x99fc` belongs to the still-unported periodic timeout-square job).
+  * 11: Troggle retires from safe zone, timeout-square activation, or as
+    cannibal victim (`0x99fc`, `0x9e58`, `0x9f93`, `0x9fde`).
   * 12: Muncher respawn/collision job begins (`0x96ae`).
   * 13/14: first two pages of the pre-game Information group (`0x12338`,
     `0x1234b`).
   * 15: ordinary board completion (`0xa1c4`).
-  * 0x90/16: title/attract conductor music.  It starts with the title screen
-    at program start (and resumes when returning to title or re-enabling
-    music/AdLib outside a game), and `game_start` retires it with GSND 0 like
-    normal board setup.  0xA6/38 post-wipe cartoon score is decoded but awaits
-    the cartoon scene system.
-  * Streams 4/5 (periodic Time Out square activate/expire) are decoded but
-    await the original timeout-square job port.
+  * 0x90/16: attract/demo conductor music.  It starts only when the demo
+    begins and loops through board/feedback/hold/Wipe/Hall/logo transitions;
+    demo exit and normal `game_start` retire it with GSND 0.  0xA6/38 post-wipe
+    cartoon score is decoded but awaits the cartoon scene system.
+  * Streams 4/5: periodic Time Out square activates/expires.  The recurring
+    safe-zone jobs (`DS:069c` limits `2,2,2,2,2,2,2,1,1,1,1,1`, `DS:06b4`
+    initially active `1,1,1,0,...`, random(0,210)+210 periods, interior 3x4
+    row/column selection at `0x895e`, handler `0x9937`) are ported.
+
+## 5. Attract/demo mode (`src/game.c`, `src/ui.c`)
+
+* The main title menu (`ST_MENU`, PCX `0x1779`) starts a 30-second idle timer
+  (`ui_update`).  Any menu key resets it; expiry enters the demo (`0x89ad`
+  main-screen action 2) and stops normal menu input.
+* Demo setup picks `random(0,9)` (0..8), advances the pressure tier and visible
+  level through board generation, selects an enabled component game like
+  Challenge, and installs the demo controller job 7 / selector 5 at `0x9856`
+  (initial 30 original ticks; subsequent `random(0,30)+15` = 15..44 original
+  ticks).  The chooser at `0x85c1` munches positive current cells, tries
+  negative cells 1-in-10, otherwise scans up to four adjacent directions
+  clockwise for a positive answer and otherwise injects the initial random
+  direction.
+* Demo HUD draws `Demo` at (30,6) and replaces score/lives with the centered
+  `Press a key for Muncher Menu` prompt at y=187.  Demo Hall uses the same
+  Hall resources with the any-key footer (and empty-list baselines 120/129).
+* Board completion in demo calls the hall transition directly (no user level
+  increment or stream 15).  Wrong-answer/eaten feedback holds for 150 original
+  ticks; then a 39-frame restored-board hold (~0.56 s) precedes the clean
+  (7-frame) or collision (6-frame) Wipe, Hall (450 original ticks), 6-frame
+  Hall-to-logo Wipe, logo splash (450 ticks), 9-frame logo-to-board Wipe, and
+  the next demo board.  Original tick constants are converted to the fixed
+  60 Hz update clock.
+* Any key exits demo back to the title menu and retires the score with GSND 0.
+  Alt+S returns without exiting demo; Alt+M/P rejoin the selector dispatcher
+  and exit demo after toggling, matching the original shortcut split.
