@@ -1,5 +1,5 @@
-#ifndef NM_GAME_INTERNAL_H
-#define NM_GAME_INTERNAL_H
+#ifndef NM_GAME_H
+#define NM_GAME_H
 
 #include "port.h"
 

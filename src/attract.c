@@ -1,6 +1,6 @@
 #include "port.h"
 #include "attract.h"
-#include "game_internal.h"
+#include "game.h"
 #include "mathfuncs.h"
 #include "job.h"
 #include "event.h"

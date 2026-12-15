@@ -1,6 +1,6 @@
 #include "scheduler.h"
 #include "job.h"
-#include "game_internal.h"
+#include "game.h"
 #include "event.h"
 #include "troggle.h"
 #include "attract.h"

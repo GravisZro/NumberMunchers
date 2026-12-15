@@ -1,6 +1,6 @@
 #include "port.h"
 #include "draw.h"
-#include "game_internal.h"
+#include "game.h"
 #include "mathfuncs.h"
 #include "troggle.h"
 #include <string.h>

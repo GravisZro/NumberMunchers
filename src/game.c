@@ -2,7 +2,7 @@
 #include "sound.h"
 #include "scene.h"
 #include "mathfuncs.h"
-#include "game_internal.h"
+#include "game.h"
 #include "troggle.h"
 #include "event.h"
 #include "scheduler.h"
