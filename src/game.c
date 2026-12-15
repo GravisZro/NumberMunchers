@@ -2698,10 +2698,12 @@ static void game_draw_board_scene(int attract) {
         draw_vertical_text(5, 67, "Time out", white);
     }
     if (g_game.quit_confirm) {
-        /* 0x0c5b3: centered question box, default answer 'n'. */
-        gfx_fill_rect(40, 78, 280, 110, 0);
-        gfx_rect(40, 78, 280, 110, white);
+        /* 0x0c5b3: centered prompt followed by the Yes/No choice labels
+           (generic choice dialog 0x1218:0xdef, keys Y/y/N/n). */
+        gfx_fill_rect(40, 78, 280, 114, 0);
+        gfx_rect(40, 78, 280, 114, white);
         draw_center_164(88, "Do you really want to quit?", white);
+        draw_center_164(100, "Y = yes    N = no", white);
     }
     if (g_msg_modal) {
         /* Original modals use the board palette/text-box geometry from

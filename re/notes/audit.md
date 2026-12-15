@@ -33,8 +33,10 @@ behavior in the disassembly has a 1:1 C equivalent**.  The material gaps are:
      original `&= 0x40` clear;
    - Hall-of-Fame new-entry highlight (`[0x154a]`) and `wait_space` behavior
      are missing;
-   - quit-confirm dialog is custom and includes text absent from original
-     strings.
+   - quit-confirm dialog is simplified: original `0x0c5b3` displays the prompt
+     via `0xa7e:0x7db` and then invokes generic Yes/No choice dialog
+     `0x1218:0xdef` with labels `" Yes "` / `" No "` and Y/y/N/n key bindings
+     (plus arrow-key selection).
 7. Several other UI flows are semantic reimplementations rather than exact
    ports (generic widget library `0x0d430`, confirmation dialogs, exact
    scheduler timing and PCX animation replacement).
@@ -194,8 +196,10 @@ These concrete mismatches were found by comparing individual routines:
   - Original dirty-cell renderer blacks out flag `0xa0` cells and at end clears
     cell flags to `0x40` (`cell_flags &= 0x40`); C redraws everything and only
     clears `0x10|0x08`, retaining `0x20/0x80` across frames.
-  - C quit-confirm box `(40,80)-(280,118)` and added `Y = yes    N = no` are not
-    the original dialog drawing/text.
+  - Original quit-confirm (`0x0c5b3`) draws the centered prompt box and then
+    the generic Yes/No selection widget (`0x1218:0xdef`, options `" Yes "` /
+    `" No "`, keys y/Y/n/N and arrows). C restores a visible `Y = yes    N = no`
+    hint in the box rather than the full selectable widget.
   - Lives icon fallback frame when state is outside 1..3 differs from original
     direct `15 + state`.
   - Info-page sprite metadata is drawn through `gfx_draw_btmp_frame` without
