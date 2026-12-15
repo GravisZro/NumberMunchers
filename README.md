@@ -12,10 +12,11 @@ cmake --build build
 ./build/nmunchers
 ```
 
-Run fullscreen with aspect-correct scaling:
+The game starts fullscreen by default with aspect-correct scaling. Use
+`--windowed` to run in a window (or pass `--fullscreen` explicitly):
 
 ```sh
-./build/nmunchers --fullscreen
+./build/nmunchers --windowed
 ```
 
 ## Tests

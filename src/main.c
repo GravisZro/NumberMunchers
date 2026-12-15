@@ -175,7 +175,7 @@ int main(int argc, char **argv) {
     game_init_rng();
     ui_init();
 
-    int fullscreen = 0;
+    int fullscreen = 1;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--dump") == 0) {
             run_dump();
@@ -187,6 +187,8 @@ int main(int argc, char **argv) {
         }
         if (strcmp(argv[i], "--fullscreen") == 0) {
             fullscreen = 1;
+        } else if (strcmp(argv[i], "--windowed") == 0) {
+            fullscreen = 0;
         }
     }
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK) != 0) {
