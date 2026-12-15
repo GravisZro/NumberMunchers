@@ -13,12 +13,14 @@ jobs:
   debian:
     name: Debian package
     runs-on: ubuntu-latest
+    container: debian:bookworm-slim
     steps:
-      - uses: actions/checkout@v7
-      - name: Install build dependencies
+      - name: Install build dependencies and git
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake dpkg-dev libsdl2-dev
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates cmake dpkg-dev git libsdl2-dev
+      - uses: actions/checkout@v7
       - name: Configure and build
         run: |
           cmake -S . -B build-deb \
@@ -27,6 +29,11 @@ jobs:
             -DCMAKE_C_FLAGS="-march=x86-64 -mtune=generic" \
             -DCMAKE_CXX_FLAGS="-march=x86-64 -mtune=generic"
           cmake --build build-deb -j"$(nproc)"
+          readelf -n build-deb/nmunchers | grep 'x86 ISA needed' || true
+          if readelf -n build-deb/nmunchers | grep -qE 'x86-64-v[2-9]'; then
+            echo "error: nmunchers requires a newer x86-64 ISA level" >&2
+            exit 1
+          fi
       - name: Build Debian package
         run: |
           set -euo pipefail
