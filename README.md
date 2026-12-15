@@ -20,6 +20,8 @@ cmake --build build-win64 -j
 # output: build-win64/nm.exe
 ```
 
+## Gameplay
+
 Controls: arrows / I J K M / A Z move, Space munches, Enter pauses, Esc asks
 to quit.  Alt+S toggles sound effects, Alt+M toggles music and Alt+P switches
 between AdLib (YM3812) and PC-speaker effects.  Options can change difficulty,
