@@ -162,6 +162,8 @@ static void draw_text_box(int flags, int top, uint8_t fg, uint8_t bg,
                           uint8_t color, const char *str) {
     (void)fg; (void)bg;
     if (!str) return;
+    /* 0xabf5: flags bit 0 implies the 0x3c border/shadow bits. */
+    if (flags & 0x01) flags |= 0x3c;
     int lines = 1;
     for (const char *p = str; *p; p++) if (*p == '\n') lines++;
     int lineh = 9; /* 0xa7e:0x750 = font cell height + 1 */
@@ -458,6 +460,17 @@ static void draw_prompt_instructions(void) {
     int sel = g_prompt_return; /* reuse as 0=Yes,1=No */
     draw_list_item(115, 105, " Yes ", 1, 0, sel == 0);
     draw_list_item(165, 105, " No ", 2, 0, sel == 1);
+}
+
+/* 0x0c5b3 quit confirmation: 0x0a7e:0x7db prompt box (flags 0xc3, string
+   from DS:0x968) followed by the generic Yes/No dialog (0x1218:0x0def)
+   with option label/position table DS:0x98a -> " Yes " at (115,110) and
+   " No " at (165,110), initial selection No (2). */
+void ui_draw_quit_confirm(int selected) {
+    draw_text_box(0xc3, 0, 3, 0, 3,
+                  "\n\nDo you really want to quit?\n\n\n");
+    draw_list_item(115, 110, " Yes ", 1, 0, selected == 1);
+    draw_list_item(165, 110, " No ", 2, 0, selected == 2);
 }
 
 static void draw_mode_select(void) {

@@ -196,10 +196,12 @@ These concrete mismatches were found by comparing individual routines:
   - Original dirty-cell renderer blacks out flag `0xa0` cells and at end clears
     cell flags to `0x40` (`cell_flags &= 0x40`); C redraws everything and only
     clears `0x10|0x08`, retaining `0x20/0x80` across frames.
-  - Original quit-confirm (`0x0c5b3`) draws the centered prompt box and then
-    the generic Yes/No selection widget (`0x1218:0xdef`, options `" Yes "` /
-    `" No "`, keys y/Y/n/N and arrows). C restores a visible `Y = yes    N = no`
-    hint in the box rather than the full selectable widget.
+  - Original quit-confirm (`0x0c5b3`) draws the `0xc3` text box
+    (`\n\nDo you really want to quit?\n\n\n`) and then the generic Yes/No
+    selection widget (`0x1218:0xdef`, config `DS:0x98a` -> `" Yes "` at
+    (115,110), `" No "` at (165,110), initial selection No; Left/Y/y select
+    Yes, Right/N/n select No, Enter confirms, Esc cancels, others ignored).
+    C now implements that box geometry and selectable choices.
   - Lives icon fallback frame when state is outside 1..3 differs from original
     direct `15 + state`.
   - Info-page sprite metadata is drawn through `gfx_draw_btmp_frame` without

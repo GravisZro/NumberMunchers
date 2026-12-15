@@ -85,6 +85,8 @@ int  nm_joy_button(int b);
 int  nm_mouse_take_click(int *x, int *y);
 void ui_draw_attract_hall(int mode);
 void ui_draw_attract_splash(void);
+/* 0x0c5b3 quit confirmation Yes/No dialog (1=Yes, 2=No). */
+void ui_draw_quit_confirm(int selected);
 
 /* Prompts / generic boxes */
 int ui_confirm_quit(void); /* not blocking; handled in state */

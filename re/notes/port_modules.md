@@ -196,8 +196,13 @@ assembly routines.
   * Lives icons: small muncher frames (sheet `0x3ee` entry 17 = source
     16,140) drawn 33x21 at `(148+44*i,179)-(180+44*i,199)` for up to 3 lives
     (`0x11c96`).
-  * Pause draws `Time out` at (5,67) with white box; ESC quit confirmation
-    `Do you really want to quit?` with Y/N.
+  * Pause draws `Time out` at (5,67) with white box.
+  * ESC quit confirmation (`0x0c5b3`): `0xabf5` text box flags `0xc3` (bit 0
+    implies `0x3c`, effective `0xff`; full-width band y=67..131, cyan double
+    border, centered line `Do you really want to quit?` at y=90) followed by
+    generic Yes/No widget (`0x1218:0x0def`, config `DS:0x98a`): `" Yes "` at
+    (115,110), `" No"` at (165,110), initial selection No; Left/Y/y select
+    Yes, Right/N/n select No, Enter confirms, Esc cancels, other keys ignored.
 * **Cells** (`0x11080`, `0x1117e`):
   * positions from table `0x138c` (30 pairs `{y,x}`: x=20+48*col,
     y=26+30*row).

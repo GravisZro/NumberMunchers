@@ -384,6 +384,7 @@ static int g_level_clear_pending;
 /* Modal explanation screen (0x10582 / 0x109e3): gameplay pauses until
    SPACE/ENTER, matching "Press SPACE BAR to continue." */
 static int g_msg_modal;
+static int g_quit_sel = 2;     /* generic Yes/No dialog: 1=Yes, 2=No (default No) */
 static int g_msg_kind;         /* 0 = wrong answer, 1 = eaten by troggle */
 static int g_msg_value;
 static int g_msg_result;
@@ -2320,7 +2321,16 @@ void game_mouse_click(int x, int y) {
     if (g_scene_active) return;
     if (g_attract_active) return;
     if (g_msg_modal) { game_key(K_SPACE); return; }
-    if (g_game.quit_confirm) { game_key('n'); return; }
+    if (g_game.quit_confirm) {
+        if (x >= 113 && x <= 157 && y >= 109 && y <= 118) {
+            g_quit_sel = 1;
+            game_key(K_ENTER);
+        } else if (x >= 163 && x <= 199 && y >= 109 && y <= 118) {
+            g_quit_sel = 2;
+            game_key(K_ENTER);
+        }
+        return;
+    }
     if (g_game.paused || g_game.game_over || g_level_clear_pending) return;
     /* 0x137d6 board mouse handler: map click to cell, push negative cell
        key just like the original (cell 0 -> 0 is ignored). */
@@ -2383,18 +2393,32 @@ void game_key(int key) {
         return;
     }
     if (g_game.quit_confirm) {
-        /* 0xc5b3: only 'Y' confirms; any other key cancels (default 'n'). */
-        if (key == 'y' || key == 'Y') {
+        /* 0xc5b3 + 0x1218:0x0def generic Yes/No dialog.  Left/Y/y select
+           Yes, Right/N/n select No, Enter confirms the current selection,
+           Esc cancels, and other keys are ignored. */
+        if (key == K_LEFT || key == 'y' || key == 'Y') {
+            g_quit_sel = 1;
+        } else if (key == K_RIGHT || key == 'n' || key == 'N') {
+            g_quit_sel = 2;
+        } else if (key == K_UP || key == K_DOWN) {
+            /* No change for the two-option horizontal selection. */
+        } else if (key == K_ENTER) {
+            if (g_quit_sel == 1) {
+                g_game.quit_confirm = 0;
+                g_game.aborted = 1;
+                g_game.game_over = 1;
+                g_game.game_over_timer = 1;
+            } else {
+                g_game.quit_confirm = 0;
+            }
+            g_quit_sel = 2;
+        } else if (key == K_ESC) {
             g_game.quit_confirm = 0;
-            g_game.aborted = 1;
-            g_game.game_over = 1;
-            g_game.game_over_timer = 1;
-        } else {
-            g_game.quit_confirm = 0;
+            g_quit_sel = 2;
         }
         return;
     }
-    if (key == K_ESC) { g_game.quit_confirm = 1; return; }
+    if (key == K_ESC) { g_game.quit_confirm = 1; g_quit_sel = 2; return; }
     if (key == K_ENTER) { g_game.paused = !g_game.paused; return; }
     if (g_game.paused) return;
     if (g_game.game_over || g_level_clear_pending) return;
@@ -2697,12 +2721,8 @@ static void game_draw_board_scene(int attract) {
         draw_vertical_text(5, 67, "Time out", white);
     }
     if (g_game.quit_confirm) {
-        /* 0x0c5b3: centered prompt followed by the Yes/No choice labels
-           (generic choice dialog 0x1218:0xdef, keys Y/y/N/n). */
-        gfx_fill_rect(40, 78, 280, 114, 0);
-        gfx_rect(40, 78, 280, 114, white);
-        draw_center_164(88, "Do you really want to quit?", white);
-        draw_center_164(100, "Y = yes    N = no", white);
+        /* 0x0c5b3 prompt box + generic Yes/No choice widget. */
+        ui_draw_quit_confirm(g_quit_sel);
     }
     if (g_msg_modal) {
         /* Original modals use the board palette/text-box geometry from
