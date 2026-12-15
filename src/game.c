@@ -389,6 +389,7 @@ static int g_msg_value;
 static int g_msg_result;
 static int g_msg_cell;
 static int g_msg_expr_a, g_msg_expr_b, g_msg_expr_op;
+static int g_msg_factor_a, g_msg_factor_b, g_msg_factor_ready;
 static int g_msg_species;
 static int g_msg_excl;
 
@@ -882,6 +883,7 @@ static void troggle_death_anim_9d41(int idx) {
         g_msg_kind = 1;
         g_msg_species = sp;
         g_msg_excl = nm_rand(0, 5);
+        g_msg_factor_ready = 0;
     } else {
         for (int i = 1; i <= g_troggle_count; i++) {
             if (i == idx) continue;
@@ -1440,6 +1442,7 @@ static void munch_completion_93a9(void) {
         g_msg_expr_a = g_game.cell_a[g_msg_cell];
         g_msg_expr_b = g_game.cell_b[g_msg_cell];
         g_msg_expr_op = g_game.cell_op[g_msg_cell];
+        g_msg_factor_ready = 0;
         g_game.message_timer = 0;
         g_game.message[0] = 0;
         set_icon_state_9a3e(3);
@@ -2587,10 +2590,13 @@ static void draw_game_modal(uint8_t white) {
             draw_center_164(base + 5, line, white);
         } else {
             draw_center_164(base, line, white);
-            int f1, f2;
-            factor_example_10b8b(value, &f1, &f2);
+            if (!g_msg_factor_ready) {
+                factor_example_10b8b(value, &g_msg_factor_a, &g_msg_factor_b);
+                g_msg_factor_ready = 1;
+            }
             char ex[128];
-            snprintf(ex, sizeof(ex), "Example: %d x %d = %d", f1, f2, value);
+            snprintf(ex, sizeof(ex), "Example: %d x %d = %d",
+                     g_msg_factor_a, g_msg_factor_b, value);
             draw_center_164(base + 10, ex, white);
         }
     } else {
