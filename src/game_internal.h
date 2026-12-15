@@ -63,8 +63,14 @@ void kill_muncher(int wrong);
 void game_set_hide_level(int v);
 void game_set_icon_state(int v);
 void muncher_handler_944d(void);
-void attract_controller_85c1(void);
 void safe_zone_handler_9937(int idx);
 void game_set_eaten_modal(int species, int excl);
+void game_reset_attract_flags(void);
+int  game_msg_modal_active(void);
+int  game_msg_modal_kind(void);
+void game_clear_modal_feedback(void);
+int  orig_ticks_to_60hz(int t);
+void next_level(void);
+void game_board_tick(void);
 
 #endif

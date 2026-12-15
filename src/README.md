@@ -11,10 +11,10 @@
   Options screens (difficulty, content, Hall erase, password editor/gate,
   joystick toggle/calibration), name entry, and the 30-second title-menu idle
   timer that enters attract/demo mode.
-* `src/game.c` – game board/HUD/entity rendering, gameplay logic, recurring
-  safe-zone/Time Out jobs, attract/demo auto-player and transitions
-  (board → terminal feedback → hold → Wipe → Hall → Wipe → logo → next board),
-  and level-complete cartoon scenes every third completed level.
+* `src/game.c` – gameplay logic, recurring safe-zone/Time Out jobs, and
+  level-complete cartoon scenes every third completed level.
+* `src/attract.c` – attract/demo auto-player, state machine and transitions
+  (board → terminal feedback → hold → Wipe → Hall → Wipe → logo → next board).
 * `src/mathfuncs.c` – target/cell generation, arithmetic expression generation,
   decoys, prime/divisor helpers, and factor-pair examples.
 * `src/job.c` – job table and job create/find/remove/extra helpers.

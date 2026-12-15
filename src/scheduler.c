@@ -3,6 +3,7 @@
 #include "game_internal.h"
 #include "event.h"
 #include "troggle.h"
+#include "attract.h"
 
 /* Run one original scheduler tick. */
 void scheduler_tick(void) {

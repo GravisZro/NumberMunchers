@@ -1,0 +1,195 @@
+#include "port.h"
+#include "attract.h"
+#include "game_internal.h"
+#include "mathfuncs.h"
+#include "job.h"
+#include "event.h"
+#include "sound.h"
+#include <string.h>
+
+/* Attract/demo mode state. */
+static int g_attract_active;
+static int g_attract_phase = ATTRACT_BOARD;
+static int g_attract_timer;
+static int g_attract_wipe_frame;
+static int g_attract_wipe_collision;
+static int g_attract_wipe_steps;
+
+static void attract_begin_hall_transition(int collision);
+
+static int attr_cell_row(int c) { return c / 6; }
+static int attr_cell_col(int c) { return c % 6; }
+static int attr_dir_dr(int d) { return d == 0 ? -1 : (d == 2 ? 1 : 0); }
+static int attr_dir_dc(int d) { return d == 1 ? 1 : (d == 3 ? -1 : 0); }
+
+/* 0x85c1: attract demo action chooser (job 7, selector 5). */
+void attract_controller_85c1(void) {
+    Job *j = job_find(7);
+    if (j) {
+        int d = orig_ticks_to_60hz(nm_rand(0, 30) + 15);
+        j->reload = d;
+        j->count = d;
+    }
+    Entity *m = &g_game.entities[0];
+    int cell = m->cell;
+    if (cell < 0 || cell >= NCELLS) return;
+    int val = g_game.cell_value[cell];
+    if (val > 0) {
+        input_push(' ');
+        return;
+    }
+    if (val < 0) {
+        if (nm_rand(0, 10) == 0) input_push(' ');
+        return;
+    }
+    int initial = nm_rand(0, 4);
+    int chosen = -1;
+    for (int k = 0; k < 4; k++) {
+        int d = (initial + k) & 3;
+        int nr = attr_cell_row(cell) + attr_dir_dr(d);
+        int nc = attr_cell_col(cell) + attr_dir_dc(d);
+        if (nr < 0 || nr >= 5 || nc < 0 || nc >= 6) continue;
+        int tc = nr * 6 + nc;
+        if (g_game.cell_value[tc] > 0) { chosen = d; break; }
+    }
+    if (chosen < 0) chosen = initial;
+    static const int dir_keys[4] = {'I', 'K', 'M', 'J'};
+    input_push(dir_keys[chosen]);
+}
+
+
+static void game_start_demo_internal(int first_board) {
+    if (first_board) sound_stop_all();
+    memset(&g_game, 0, sizeof(g_game));
+    g_attract_active = 1;
+    g_attract_phase = ATTRACT_BOARD;
+    g_attract_timer = 0;
+    g_attract_wipe_frame = 0;
+    g_attract_wipe_collision = 0;
+    game_reset_attract_flags();
+    g_game.selected_mode = 5; /* Challenge-like component selection */
+    g_game.mode = 0;
+    g_game.score = 0;
+    g_game.lives = 3;
+    /* 0x89fd random(0,9); board setup advances tier and visible level once. */
+    int roll = nm_rand(0, 9);
+    g_game.diff_index = roll;
+    g_game.level = roll + 1;
+    g_game.pending_dir = -1;
+    g_game.munch_cell = -1;
+    content_to_ranges();
+    init_targets();
+    next_level();
+    const NmPcx *menu = nm_get_pcx(0x1779);
+    if (menu) memcpy(g_pal, menu->palette, 768);
+    g_pal[0] = 0; g_pal[1] = 0; g_pal[2] = 121;
+    /* 0x89ea / 0x129be: demo board setup starts GSND 16 (event 0x90). */
+    if (first_board) sound_event(0x90);
+}
+
+void game_start_demo(void) {
+    game_start_demo_internal(1);
+}
+
+int game_attract_active(void) { return g_attract_active; }
+int game_attract_wants_score(void) {
+    return g_attract_active &&
+           (g_attract_phase == ATTRACT_BOARD ||
+            g_attract_phase == ATTRACT_FEEDBACK ||
+            g_attract_phase == ATTRACT_BOARD_HOLD ||
+            g_attract_phase == ATTRACT_WIPE_HALL);
+}
+
+
+int game_attract_phase(void) { return g_attract_phase; }
+int game_attract_wipe_frame(void) { return g_attract_wipe_frame; }
+void game_attract_stop(void) { g_attract_active = 0; }
+void attract_board_complete(void) {
+    if (g_attract_phase == ATTRACT_BOARD)
+        attract_begin_hall_transition(0);
+}
+
+static void attract_begin_hall_transition(int collision) {
+    g_attract_wipe_collision = collision;
+    g_attract_phase = ATTRACT_BOARD_HOLD;
+    /* 39 capture frames after a terminal = 0.5565 s ~= 33 ticks at 60 Hz. */
+    g_attract_timer = 33;
+}
+
+void attract_update(int ticks) {
+    for (int tick = 0; tick < ticks; tick++) {
+        switch (g_attract_phase) {
+        case ATTRACT_BOARD:
+            if (g_game.message_timer > 0) g_game.message_timer--;
+            if (game_msg_modal_active() || g_game.game_over) {
+                g_attract_wipe_collision =
+                    (game_msg_modal_active() && game_msg_modal_kind() == 1);
+                g_attract_phase = ATTRACT_FEEDBACK;
+                g_attract_timer = orig_ticks_to_60hz(150);
+                break;
+            }
+            game_board_tick();
+            break;
+        case ATTRACT_FEEDBACK:
+            if (g_game.message_timer > 0) g_game.message_timer--;
+            if (--g_attract_timer <= 0) {
+                game_clear_modal_feedback();
+                g_attract_phase = ATTRACT_BOARD_HOLD;
+                g_attract_timer = 33;
+            }
+            break;
+        case ATTRACT_BOARD_HOLD:
+            if (--g_attract_timer <= 0) {
+                g_attract_phase = ATTRACT_WIPE_HALL;
+                g_attract_wipe_frame = 0;
+                g_attract_wipe_steps = g_attract_wipe_collision ? 6 : 7;
+                g_attract_timer = g_attract_wipe_steps;
+            }
+            break;
+        case ATTRACT_WIPE_HALL:
+            if (g_attract_timer > 1) {
+                g_attract_timer--;
+                g_attract_wipe_frame++;
+            } else {
+                g_attract_timer = 0;
+                g_attract_phase = ATTRACT_HALL;
+                g_attract_timer = orig_ticks_to_60hz(450);
+            }
+            break;
+        case ATTRACT_HALL:
+            if (--g_attract_timer <= 0) {
+                g_attract_phase = ATTRACT_WIPE_SPLASH;
+                g_attract_wipe_frame = 0;
+                g_attract_timer = 6;
+            }
+            break;
+        case ATTRACT_WIPE_SPLASH:
+            if (g_attract_timer > 1) {
+                g_attract_timer--;
+                g_attract_wipe_frame++;
+            } else {
+                g_attract_timer = 0;
+                g_attract_phase = ATTRACT_SPLASH;
+                g_attract_timer = orig_ticks_to_60hz(450);
+            }
+            break;
+        case ATTRACT_SPLASH:
+            if (--g_attract_timer <= 0) {
+                g_attract_phase = ATTRACT_WIPE_BOARD;
+                g_attract_wipe_frame = 0;
+                g_attract_timer = 9;
+            }
+            break;
+        case ATTRACT_WIPE_BOARD:
+            if (g_attract_timer > 1) {
+                g_attract_timer--;
+                g_attract_wipe_frame++;
+            } else {
+                g_attract_timer = 0;
+                game_start_demo_internal(0);
+            }
+            break;
+        }
+    }
+}
+

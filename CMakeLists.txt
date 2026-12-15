@@ -11,7 +11,7 @@ option(NM_STATIC_LINUX_FULL "Also pass -static for a fully static Linux executab
 
 find_package(SDL2 QUIET)
 if(SDL2_FOUND)
-  add_executable(nm src/main.c src/gfx.c src/data.c src/ui.c src/game.c src/mathfuncs.c src/troggle.c src/prng.c src/event.c src/scheduler.c src/job.c src/draw.c src/assets.c src/scene.c src/sound.c src/opl_emu.cpp src/nuked/opl3.c)
+  add_executable(nm src/main.c src/gfx.c src/data.c src/ui.c src/game.c src/mathfuncs.c src/troggle.c src/prng.c src/event.c src/scheduler.c src/job.c src/draw.c src/attract.c src/assets.c src/scene.c src/sound.c src/opl_emu.cpp src/nuked/opl3.c)
   if(MINGW AND TARGET SDL2::SDL2-static)
     if(TARGET SDL2::SDL2main)
       target_link_libraries(nm PRIVATE SDL2::SDL2main)
@@ -39,7 +39,7 @@ else()
   endif()
   find_package(PkgConfig REQUIRED)
   pkg_check_modules(SDL2 REQUIRED sdl2)
-  add_executable(nm src/main.c src/gfx.c src/data.c src/ui.c src/game.c src/mathfuncs.c src/troggle.c src/prng.c src/event.c src/scheduler.c src/job.c src/draw.c src/assets.c src/scene.c src/sound.c src/opl_emu.cpp src/nuked/opl3.c)
+  add_executable(nm src/main.c src/gfx.c src/data.c src/ui.c src/game.c src/mathfuncs.c src/troggle.c src/prng.c src/event.c src/scheduler.c src/job.c src/draw.c src/attract.c src/assets.c src/scene.c src/sound.c src/opl_emu.cpp src/nuked/opl3.c)
   target_include_directories(nm PRIVATE ${SDL2_INCLUDE_DIRS})
   target_link_libraries(nm PRIVATE ${SDL2_LIBRARIES} m)
 endif()
@@ -52,7 +52,7 @@ if(NM_BUILD_TESTS AND NOT MINGW)
   if(UNICORN_INCLUDE_DIR AND UNICORN_LIBRARY)
     add_executable(nm_gameplay_tests
       tests/test_gameplay.c tests/orig_vm.c tests/test_stubs.c
-      src/gfx.c src/data.c src/ui.c src/mathfuncs.c src/troggle.c src/prng.c src/event.c src/scheduler.c src/job.c src/draw.c
+      src/gfx.c src/data.c src/ui.c src/mathfuncs.c src/troggle.c src/prng.c src/event.c src/scheduler.c src/job.c src/draw.c src/attract.c
       src/assets.c
       src/scene.c
       src/sound.c src/opl_emu.cpp src/nuked/opl3.c)
