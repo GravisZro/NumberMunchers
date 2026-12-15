@@ -6,7 +6,6 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-option(NM_DEBUG_CUTSCENES "Enable debug cutscene viewer (--cutscene N)" OFF)
 option(NM_STATIC_LINUX "Statically link SDL2 and the C/C++ runtime on Linux" OFF)
 option(NM_STATIC_LINUX_FULL "Also pass -static for a fully static Linux executable (requires static system libraries)" OFF)
 
@@ -43,8 +42,4 @@ else()
   add_executable(nm src/main.c src/gfx.c src/data.c src/ui.c src/game.c src/assets.c src/scene.c src/sound.c src/opl_emu.cpp src/nuked/opl3.c)
   target_include_directories(nm PRIVATE ${SDL2_INCLUDE_DIRS})
   target_link_libraries(nm PRIVATE ${SDL2_LIBRARIES} m)
-endif()
-
-if(NM_DEBUG_CUTSCENES)
-  target_compile_definitions(nm PRIVATE NM_DEBUG_CUTSCENES=1)
 endif()

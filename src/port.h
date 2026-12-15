@@ -174,11 +174,6 @@ void game_update(int ticks); /* fixed 60Hz ticks */
 void game_draw(void);
 void game_key(int key);
 void game_mouse_click(int x, int y);
-#ifdef NM_DEBUG_CUTSCENES
-void game_debug_start_cutscene(int scene_index);
-int  game_debug_scene_active(void);
-void game_debug_stop_cutscene(void);
-#endif
 int  game_is_over(void);
 void game_cleanup(void);
 void game_finish_to_ui(void);

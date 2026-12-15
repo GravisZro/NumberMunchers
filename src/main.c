@@ -183,24 +183,6 @@ int main(int argc, char **argv) {
         run_selftest();
         return 0;
     }
-    int debug_cutscene = -1;
-    if (argc > 1 && strcmp(argv[1], "--cutscene") == 0) {
-#ifndef NM_DEBUG_CUTSCENES
-        fprintf(stderr, "Cutscene viewer is disabled; rebuild with -DNM_DEBUG_CUTSCENES=ON\n");
-        return 1;
-#else
-        if (argc < 3) {
-            fprintf(stderr, "Usage: %s --cutscene N   (N = 0..4)\n", argv[0]);
-            return 1;
-        }
-        debug_cutscene = atoi(argv[2]);
-        if (debug_cutscene < 0 || debug_cutscene > 4) {
-            fprintf(stderr, "Cutscene index must be 0..4\n");
-            return 1;
-        }
-#endif
-    }
-
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK) != 0) {
         fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
         return 1;
@@ -211,12 +193,6 @@ int main(int argc, char **argv) {
     if (!sound_open_audio()) {
         fprintf(stderr, "Audio unavailable (continuing silently): %s\n", SDL_GetError());
     }
-#ifdef NM_DEBUG_CUTSCENES
-    if (debug_cutscene >= 0) {
-        g_state = ST_GAME;
-        game_debug_start_cutscene(debug_cutscene);
-    }
-#endif
     int scale = 2;
     g_win = SDL_CreateWindow("Number Munchers (1990 MECC reconstruction)",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,

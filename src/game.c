@@ -435,7 +435,6 @@ enum {
 };
 static SceneScript g_scene;
 static int g_scene_active;
-static int g_scene_debug;
 static int g_scene_index;
 static int g_scene_image;
 static double g_scene_accum;
@@ -1975,33 +1974,6 @@ static void start_level_cartoon(void) {
     gfx_transition_begin_solid(11, 2, 18);
 }
 
-#ifdef NM_DEBUG_CUTSCENES
-void game_debug_stop_cutscene(void) {
-    if (g_scene_active) {
-        g_scene_active = 0;
-        g_scene_phase = SCENE_IDLE;
-        scene_free(&g_scene);
-        sound_stop_all();
-        sound_set_scene_bank_active(0);
-    }
-    g_scene_debug = 0;
-}
-
-void game_debug_start_cutscene(int scene_index) {
-    if (scene_index < 0 || scene_index > 4) return;
-    game_debug_stop_cutscene();
-    g_scene_debug = 1;
-    if (!load_scene_script(scene_index)) {
-        g_scene_debug = 0;
-        ui_enter_title();
-    }
-}
-
-int game_debug_scene_active(void) {
-    return g_scene_active && g_scene_debug;
-}
-#endif
-
 static void draw_level_cartoon(void) {
     if (g_scene_phase == SCENE_CYAN_WIPE || g_scene_phase == SCENE_CYAN_HOLD) {
         gfx_clear(11);
@@ -2203,56 +2175,54 @@ static void attract_update(int ticks) {
 void game_update(int ticks) {
     gfx_transition_advance_ticks(ticks);
     if (g_scene_active) {
-        if (!g_scene_debug) {
-            switch (g_scene_phase) {
-            case SCENE_CYAN_WIPE:
-                if (!gfx_transition_active()) {
-                    g_scene_phase = SCENE_CYAN_HOLD;
-                    g_scene_timer = orig_ticks_to_60hz(15);
-                }
-                return;
-            case SCENE_CYAN_HOLD:
-                g_scene_timer -= ticks;
-                if (g_scene_timer > 0) return;
-                if (!load_scene_resources(g_scene_pending_idx)) {
-                    finish_level_cartoon();
-                    return;
-                }
-                /* 0xf22f..0xf251: palette entry 0 white, then wipe resource
-                   0x17a5 (index 0) over cyan in reverse orientation. */
-                g_scene_phase = SCENE_WHITE_WIPE;
-                gfx_transition_begin_solid(0, 1, 18);
-                return;
-            case SCENE_WHITE_WIPE:
-                if (!gfx_transition_active()) {
-                    g_scene_phase = SCENE_PRE_MUSIC;
-                    /* Original 0x2617:2 delay(10 ms). */
-                    g_scene_timer = 1;
-                }
-                return;
-            case SCENE_PRE_MUSIC:
-                g_scene_timer -= ticks;
-                if (g_scene_timer > 0) return;
-                g_scene_phase = SCENE_PLAY;
-                sound_event(0xa6);
-                break;
-            case SCENE_TEARDOWN_HOLD:
-                g_scene_timer -= ticks;
-                if (g_scene_timer > 0) return;
-                /* 0xf490..0xf49e: stop sound and wait 15 public ticks. */
-                sound_stop_all();
-                g_scene_phase = SCENE_SOUND_WAIT;
+        switch (g_scene_phase) {
+        case SCENE_CYAN_WIPE:
+            if (!gfx_transition_active()) {
+                g_scene_phase = SCENE_CYAN_HOLD;
                 g_scene_timer = orig_ticks_to_60hz(15);
-                return;
-            case SCENE_SOUND_WAIT:
-                g_scene_timer -= ticks;
-                if (g_scene_timer > 0) return;
+            }
+            return;
+        case SCENE_CYAN_HOLD:
+            g_scene_timer -= ticks;
+            if (g_scene_timer > 0) return;
+            if (!load_scene_resources(g_scene_pending_idx)) {
                 finish_level_cartoon();
                 return;
-            case SCENE_PLAY:
-            default:
-                break;
             }
+            /* 0xf22f..0xf251: palette entry 0 white, then wipe resource
+               0x17a5 (index 0) over cyan in reverse orientation. */
+            g_scene_phase = SCENE_WHITE_WIPE;
+            gfx_transition_begin_solid(0, 1, 18);
+            return;
+        case SCENE_WHITE_WIPE:
+            if (!gfx_transition_active()) {
+                g_scene_phase = SCENE_PRE_MUSIC;
+                /* Original 0x2617:2 delay(10 ms). */
+                g_scene_timer = 1;
+            }
+            return;
+        case SCENE_PRE_MUSIC:
+            g_scene_timer -= ticks;
+            if (g_scene_timer > 0) return;
+            g_scene_phase = SCENE_PLAY;
+            sound_event(0xa6);
+            break;
+        case SCENE_TEARDOWN_HOLD:
+            g_scene_timer -= ticks;
+            if (g_scene_timer > 0) return;
+            /* 0xf490..0xf49e: stop sound and wait 15 public ticks. */
+            sound_stop_all();
+            g_scene_phase = SCENE_SOUND_WAIT;
+            g_scene_timer = orig_ticks_to_60hz(15);
+            return;
+        case SCENE_SOUND_WAIT:
+            g_scene_timer -= ticks;
+            if (g_scene_timer > 0) return;
+            finish_level_cartoon();
+            return;
+        case SCENE_PLAY:
+        default:
+            break;
         }
         /* Original scene VM advances every 3 public PIT ticks (~9.7125 Hz),
            i.e. 6.1776 ticks of the 60 Hz port clock. */
@@ -2268,16 +2238,6 @@ void game_update(int ticks) {
                     sound_event((int)ev); /* DS:138a adds +3 to active bank */
             }
             if (g_scene.finished || !g_scene.valid) {
-                if (g_scene_debug) {
-                    int idx = g_scene_index;
-                    scene_free(&g_scene);
-                    g_scene_active = 0;
-                    if (!load_scene_script(idx)) {
-                        g_scene_debug = 0;
-                        ui_enter_title();
-                    }
-                    break;
-                }
                 /* 0xf2f7/0x0f3b5: hold last frame for up to 50 PIT ticks. */
                 g_scene_phase = SCENE_TEARDOWN_HOLD;
                 g_scene_timer = orig_ticks_to_60hz(50);
@@ -2345,32 +2305,6 @@ void game_mouse_click(int x, int y) {
 }
 
 void game_key(int key) {
-#ifdef NM_DEBUG_CUTSCENES
-    if (g_scene_active && g_scene_debug) {
-        if (key == K_ESC) {
-            game_debug_stop_cutscene();
-            ui_enter_title();
-        } else if (key >= '1' && key <= '5') {
-            int idx = key - '1';
-            scene_free(&g_scene);
-            g_scene_active = 0;
-            if (!load_scene_script(idx)) { g_scene_debug = 0; ui_enter_title(); }
-        } else if (key == K_LEFT || key == K_RIGHT) {
-            int idx = g_scene_index + (key == K_RIGHT ? 1 : -1);
-            if (idx < 0) idx = 4;
-            if (idx > 4) idx = 0;
-            scene_free(&g_scene);
-            g_scene_active = 0;
-            if (!load_scene_script(idx)) { g_scene_debug = 0; ui_enter_title(); }
-        } else if (key == K_SPACE || key == K_ENTER) {
-            int idx = g_scene_index;
-            scene_free(&g_scene);
-            g_scene_active = 0;
-            if (!load_scene_script(idx)) { g_scene_debug = 0; ui_enter_title(); }
-        }
-        return;
-    }
-#endif
     if (g_scene_active) {
         /* Original cutscenes are script-driven; only the 50-tick teardown
            wait (0xa7e:0x945) is interruptible by a key. */

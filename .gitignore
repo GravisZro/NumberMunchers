@@ -5,5 +5,3 @@ nm.cfg
 __pycache__/
 *.pyc
 build-win64/
-build-cutscenes/
-build-win64-cutscenes/
