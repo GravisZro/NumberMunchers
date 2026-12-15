@@ -1809,7 +1809,15 @@ static void scene_blit_actor(uint8_t *surface, const SceneActor *a) {
             int dx = a->x + x;
             int sxp = sx + x;
             if (dx < 0 || dx >= SCREEN_W || sxp < 0 || sxp >= pcx->w) continue;
-            surface[dy * SCREEN_W + dx] = pcx->pixels[syp * pcx->w + sxp];
+            uint8_t idx = pcx->pixels[syp * pcx->w + sxp];
+            /* Scene sprite sheets key their white background (PCXF index
+               255 / white palette entries) as transparent so underlying
+               retained artwork such as a number remains visible. */
+            const uint8_t *pal = pcx->palette;
+            if (pal[idx * 3 + 0] >= 252 && pal[idx * 3 + 1] >= 252 &&
+                pal[idx * 3 + 2] >= 252)
+                continue;
+            surface[dy * SCREEN_W + dx] = idx;
         }
     }
 }
