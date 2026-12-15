@@ -45,6 +45,8 @@ extern const uint8_t nm_help_meta[NM_HELP_PAGES][24];
 extern const uint16_t nm_primes[NM_PRIME_COUNT];
 extern const uint8_t nm_conf_default[NM_CONF_SIZE];
 extern const uint8_t nm_conf_saved[NM_CONF_SIZE];
+extern const uint8_t nm_logo256_pix[320 * 55];
+extern const uint8_t nm_logo256_pal[768];
 extern const uint8_t nm_gsnd[3396];
 extern const uint8_t nm_psnd[979];
 extern const NmBlob nm_adli_list[];

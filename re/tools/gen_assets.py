@@ -110,6 +110,8 @@ psnd = nmres['PSND'][0][1]
 adli = nmres['ADLI']
 scpt = nmres['SCPT']
 conf_saved = read('original/NM.CFG')
+logo_w, logo_h, logo_pix, logo_pal = pcx_decode(read('original/LOGO.256'))
+assert logo_w == 320 and logo_h == 55
 
 # ---- Fonts ----
 # MECC8X8.GFT: 8 rows of 256 bytes.  Each 7-pixel-wide glyph starts one bit
@@ -211,6 +213,8 @@ extern const uint8_t nm_help_meta[NM_HELP_PAGES][24];
 extern const uint16_t nm_primes[NM_PRIME_COUNT];
 extern const uint8_t nm_conf_default[NM_CONF_SIZE];
 extern const uint8_t nm_conf_saved[NM_CONF_SIZE];
+extern const uint8_t nm_logo256_pix[320 * 55];
+extern const uint8_t nm_logo256_pal[768];
 extern const uint8_t nm_gsnd[%d];
 extern const uint8_t nm_psnd[%d];
 extern const NmBlob nm_adli_list[];
@@ -275,6 +279,10 @@ c.append('')
 c.append(c_array('nm_gsnd', gsnd, static=False))
 c.append('')
 c.append(c_array('nm_psnd', psnd, static=False))
+c.append('')
+c.append(c_array('nm_logo256_pix', logo_pix, static=False))
+c.append('')
+c.append(c_array('nm_logo256_pal', logo_pal, static=False))
 c.append('')
 
 def emit_blob_list(prefix, items, out_name):

@@ -12,6 +12,7 @@ enum {
 };
 
 typedef enum {
+    ST_VERSION,
     ST_TITLE,
     ST_MENU,
     ST_MENU_PLAY_PROMPT,   /* Do you want instructions? */
@@ -24,6 +25,8 @@ typedef enum {
     ST_OPT_CONTENT,
     ST_OPT_ERASE,
     ST_OPT_PASSWORD,
+    ST_OPT_PASSWORD_PROMPT,
+    ST_OPT_CALIBRATE,
     ST_GAME,
     ST_NAME_ENTRY,
     ST_PLAY_AGAIN
@@ -64,6 +67,8 @@ void ui_enter_option_difficulty(void);
 void ui_enter_option_content(void);
 void ui_enter_option_erase(void);
 void ui_enter_option_password(void);
+void ui_enter_option_password_prompt(void);
+void ui_enter_option_calibrate(void);
 void ui_enter_name_entry(void);
 
 void ui_draw(void);

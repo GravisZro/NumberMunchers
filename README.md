@@ -22,12 +22,17 @@ original executable and resource files in `original/`.
   rendering, rectangle/line primitives, palettes.
 * `src/data.c` – original difficulty/troggle/scoring/board tables, MECC config
   layout, Hall of Fame storage.
-* `src/ui.c` – title, main menu, prompts, Information/Instructions pages,
-  mode/Hall of Fame select, Hall of Fame, Options screens, name entry, and the
-  30-second title-menu idle timer that enters attract/demo mode.
+* `src/ui.c` – startup version page, splash, main menu, prompts,
+  Information/Instructions pages, mode/Hall of Fame select, Hall of Fame,
+  Options screens (difficulty, content, Hall erase, password editor/gate,
+  joystick toggle/calibration), name entry, and the 30-second title-menu idle
+  timer that enters attract/demo mode.
 * `src/game.c` – game board/HUD/entity rendering, gameplay logic, recurring
-  safe-zone/Time Out jobs, and the attract/demo auto-player and transitions
-  (board → terminal feedback → hold → Wipe → Hall → Wipe → logo → next board).
+  safe-zone/Time Out jobs, attract/demo auto-player and transitions
+  (board → terminal feedback → hold → Wipe → Hall → Wipe → logo → next board),
+  and level-complete cartoon scenes every third completed level.
+* `src/scene.c` – recovered SCPT cartoon script VM (threads, movement, frame
+  changes, waits, loops, synchronization, baked retain layers, callbacks).
 * `src/sound.c`, `src/opl_emu.cpp` – recovered MECC GSND/PSND/ADLI sequencer,
   continuous YM3812/OPL playback using the `ymfm` submodule (BSD-3-Clause) and
   PC-speaker synthesis.

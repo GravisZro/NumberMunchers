@@ -1,5 +1,6 @@
 #include "port.h"
 #include "sound.h"
+#include "scene.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -413,6 +414,16 @@ static int g_pending_safe_active[2];
 static int g_pending_safe_period[2];
 static int g_pending_safe_cell[2];
 static const int nm_safe_job_limit[12] = {2,2,2,2,2,2,2,1,1,1,1,1};
+
+/* Level-complete cartoon scenes (SCPT 2012/2014/2016/2018/2020 and PCXF
+   2013/2015/2017/2019/2021), every third completed level. */
+static SceneScript g_scene;
+static int g_scene_active;
+static int g_scene_index;
+static int g_scene_image;
+static int g_scene_accum;
+static int g_cartoon_order[5] = {0,1,2,3,4};
+static int g_cartoon_order_index;
 
 static int cell_x(int c) { return nm_cell_bounds[c][1]; }
 static int cell_y(int c) { return nm_cell_bounds[c][0]; }
@@ -1719,6 +1730,84 @@ void game_init_rng(void) {
     nm_seed_rng((uint32_t)time(NULL));
 }
 
+static void prepare_cartoon_order_101(int completed_level) {
+    if (completed_level == 1) {
+        for (int i = 0; i < 5; i++) g_cartoon_order[i] = i;
+        g_cartoon_order_index = 0;
+    }
+    if (g_cartoon_order_index != 0) return;
+    for (int i = 0; i < 5; i++) {
+        int j = nm_rand(0, 5);
+        int t = g_cartoon_order[j];
+        g_cartoon_order[j] = g_cartoon_order[i];
+        g_cartoon_order[i] = t;
+    }
+}
+
+static void finish_level_cartoon(void) {
+    if (!g_scene_active) return;
+    g_scene_active = 0;
+    scene_free(&g_scene);
+    sound_stop_all();
+    g_cartoon_order_index++;
+    if (g_cartoon_order_index >= 5) g_cartoon_order_index = 0;
+    next_level();
+}
+
+static void start_level_cartoon(void) {
+    static const uint16_t scene0[12] = {8,5,7,6,9,10,11,0,1,2,3,4};
+    static const uint16_t scene1[10] = {11,4,5,6,2,1,3,7,8,9};
+    static const uint16_t scene2[9] = {7,9,10,12,4,0,5,1,6};
+    static const uint16_t scene3[9] = {10,9,4,5,6,0,1,3,2};
+    static const uint16_t scene4[7] = {8,7,1,2,4,3,0};
+    prepare_cartoon_order_101(g_game.level);
+    int scene_idx = g_cartoon_order[g_cartoon_order_index];
+    g_scene_image = 2013 + scene_idx * 2;
+    const NmBlob *b = nm_get_scpt(g_scene_image - 1);
+    scene_init(&g_scene);
+    const uint16_t *order = scene0; int n = 12;
+    if (scene_idx == 1) { order = scene1; n = 10; }
+    else if (scene_idx == 2) { order = scene2; n = 9; }
+    else if (scene_idx == 3) { order = scene3; n = 9; }
+    else if (scene_idx == 4) { order = scene4; n = 7; }
+    if (!b || !scene_load(&g_scene, b->data, b->len, order, n)) {
+        scene_free(&g_scene);
+        next_level();
+        return;
+    }
+    g_scene_index = scene_idx;
+    g_scene_active = 1;
+    g_scene_accum = 0;
+    /* Selected-scene loader at 0x0F340 retires all channels before the load
+       interval; scene opcode-0D callbacks then use the current ADLI bank. */
+    sound_stop_all();
+}
+
+static void draw_scene_actor(const SceneActor *a) {
+    if (!a || !a->visible || a->ended || a->frame < 0) return;
+    const NmBtmp *bt = nm_get_btmp(g_scene_image);
+    if (!bt || a->frame >= bt->count) return;
+    const NmBtmpEntry *e = &bt->entries[a->frame];
+    const NmPcx *pcx = nm_get_pcx((int)e->id);
+    if (!pcx) return;
+    int left = e->b;
+    int top = e->a;
+    int width = (int)e->d - (int)e->b + 1;
+    int height = (int)e->c - (int)e->a + 1;
+    if (width <= 0 || height <= 0) return;
+    gfx_blit_pcx_region(pcx, left, top, a->x, a->y, width, height);
+}
+
+static void draw_level_cartoon(void) {
+    gfx_set_palette_pcx(g_scene_image);
+    gfx_clear(3); /* white retained scene surface */
+    for (int i = 0; i < g_scene.baked_count; i++)
+        draw_scene_actor(&g_scene.baked[i]);
+    /* Runtime actor vector is painted from last to first. */
+    for (int i = g_scene.actor_count - 1; i >= 0; i--)
+        draw_scene_actor(&g_scene.actors[i]);
+}
+
 static void game_start_demo_internal(int first_board) {
     if (first_board) sound_stop_all();
     memset(&g_game, 0, sizeof(g_game));
@@ -1765,6 +1854,7 @@ int game_attract_wants_score(void) {
 void game_start(int mode) {
     /* Normal board setup stops the resident stream (0x89c2 / GSND 0). */
     sound_stop_all();
+    if (g_scene_active) { g_scene_active = 0; scene_free(&g_scene); }
     g_attract_active = 0;
     memset(&g_game, 0, sizeof(g_game));
     g_game.selected_mode = mode;
@@ -1903,6 +1993,24 @@ static void attract_update(int ticks) {
 }
 
 void game_update(int ticks) {
+    if (g_scene_active) {
+        /* Original scene VM ticks at 10 Hz; fixed gameplay update is 60 Hz. */
+        g_scene_accum += ticks;
+        while (g_scene_accum >= 6 && g_scene_active) {
+            g_scene_accum -= 6;
+            scene_tick(&g_scene);
+            for (int i = 0; i < g_scene.callback_count; i++) {
+                uint16_t ev = g_scene.callbacks[i];
+                if (ev <= 0xff)
+                    sound_play_adli(11 + g_scene_index, (int)ev + 3);
+            }
+            if (g_scene.finished || !g_scene.valid) {
+                finish_level_cartoon();
+                break;
+            }
+        }
+        return;
+    }
     if (g_attract_active) {
         attract_update(ticks);
         return;
@@ -1923,7 +2031,10 @@ void game_update(int ticks) {
             if (g_game.level_clear_timer > 0) g_game.level_clear_timer--;
             if (g_game.level_clear_timer == 0) {
                 g_level_clear_pending = 0;
-                next_level();
+                if (g_game.level % 3 == 0)
+                    start_level_cartoon();
+                else
+                    next_level();
             }
             continue;
         }
@@ -1932,6 +2043,11 @@ void game_update(int ticks) {
 }
 
 void game_key(int key) {
+    if (g_scene_active) {
+        if (key == K_ESC || key == K_SPACE || key == K_ENTER || key >= 32)
+            finish_level_cartoon();
+        return;
+    }
     if (g_attract_active) {
         /* Any key exits the demo back to the title/main menu and retires its
            resident score with GSND 0 (original 0x10d20). */
@@ -2333,6 +2449,10 @@ static void attract_draw_wipe_board(void) {
 }
 
 void game_draw(void) {
+    if (g_scene_active) {
+        draw_level_cartoon();
+        return;
+    }
     if (g_attract_active) {
         switch (g_attract_phase) {
         case ATTRACT_WIPE_HALL:

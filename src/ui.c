@@ -30,6 +30,13 @@ static int g_prompt_return = ST_MENU;
 static int g_erase_target = -1;
 static int g_info_cancel = 0;
 static double g_attract_idle = 0.0;
+static double g_version_timer = 0.0;
+static int g_pw_editing_hint = 0;
+static char g_pw_draft[11], g_pw_hint_draft[51];
+static char g_pw_old[11], g_pw_old_hint[51];
+static char g_pw_attempt[11];
+static int g_pw_rejected = 0;
+static int g_cal_step = 0;
 
 static const char *main_menu_items[5] = {
     " Play Number Munchers ", " Hall of Fame ", " Information ", " Options ", " Quit "
@@ -38,6 +45,29 @@ static const char *option_items[6] = {
     " Set Difficulty Level ", " Set Content ", " Erase Hall of Fame ",
     " Set Password ", " Turn Joystick ON  ", " Calibrate Joystick "
 };
+
+static void cfg_get_string(int off, char *out, int max) {
+    int n = 0;
+    if (off >= 0 && off < CFG_SIZE) {
+        while (n < max && off + n < CFG_SIZE && g_cfg[off + n]) {
+            out[n] = (char)g_cfg[off + n];
+            n++;
+        }
+    }
+    out[n] = 0;
+}
+
+static void cfg_set_string(int off, const char *s, int max) {
+    if (off < 0 || off + max + 1 > CFG_SIZE) return;
+    int n = 0;
+    if (s) while (n < max && s[n]) n++;
+    if (n) memcpy(g_cfg + off, s, (size_t)n);
+    g_cfg[off + n] = 0;
+}
+
+/* 0x121b6 startup controller: version page auto-advances after exactly 300
+   public PIT ticks (1193182 / (0x555 * 0x1e) Hz). */
+#define ORIGINAL_TICKS_PER_SECOND (1193182.0 / (1365.0 * 30.0))
 
 static int color_std(int idx) {
     /* Table at DS 0x47a indexed by VGA flag (1 for our VGA reconstruction). */
@@ -178,7 +208,8 @@ static void build_mode_list(void) {
 }
 
 void ui_init(void) {
-    g_state = ST_TITLE;
+    g_state = ST_VERSION;
+    g_version_timer = 0.0;
     g_menu_sel = 1;
     g_opt_sel = 1;
     g_mode_sel = 0;
@@ -188,6 +219,7 @@ void ui_init(void) {
 void ui_enter_title(void) {
     g_state = ST_TITLE;
     g_attract_idle = 0.0;
+    g_version_timer = 0.0;
 }
 
 void ui_enter_menu(void) {
@@ -199,6 +231,14 @@ void ui_enter_menu(void) {
 /* Original title-menu idle timeout: 30 seconds without input enters the
    auto-playing attract/demo mode (main-screen action 2 / 0x89ad). */
 void ui_update(double dt) {
+    if (g_state == ST_VERSION) {
+        if (dt > 0.0) g_version_timer += dt;
+        if (g_version_timer >= 300.0 / ORIGINAL_TICKS_PER_SECOND) {
+            g_version_timer = 0.0;
+            g_state = ST_TITLE;
+        }
+        return;
+    }
     if (g_state != ST_MENU) {
         g_attract_idle = 0.0;
         return;
@@ -269,7 +309,23 @@ void ui_enter_option_erase(void) {
 }
 
 void ui_enter_option_password(void) {
+    cfg_get_string(0x153, g_pw_draft, 10);
+    cfg_get_string(0x53, g_pw_hint_draft, 50);
+    strcpy(g_pw_old, g_pw_draft);
+    strcpy(g_pw_old_hint, g_pw_hint_draft);
+    g_pw_editing_hint = 0;
     g_state = ST_OPT_PASSWORD;
+}
+
+void ui_enter_option_password_prompt(void) {
+    g_pw_attempt[0] = 0;
+    g_pw_rejected = 0;
+    g_state = ST_OPT_PASSWORD_PROMPT;
+}
+
+void ui_enter_option_calibrate(void) {
+    g_cal_step = 0;
+    g_state = ST_OPT_CALIBRATE;
 }
 
 void ui_enter_name_entry(void) {
@@ -279,6 +335,16 @@ void ui_enter_name_entry(void) {
 }
 
 /* ---- drawing ---- */
+
+static void draw_version(void) {
+    memcpy(g_pal, nm_logo256_pal, 768);
+    gfx_clear(255); /* white background in LOGO.256 palette */
+    for (int y = 0; y < 55; y++)
+        memcpy(&g_fb[(75 + y) * SCREEN_W], &nm_logo256_pix[y * 320], 320);
+    gfx_draw_text_centered(35, "Number Munchers", 0, 8);
+    gfx_draw_text_centered(47, "Version 1.1", 0, 8);
+    gfx_draw_text_centered(185, "Copyright 1990, 1991, MECC", 0, 8);
+}
 
 static void draw_title(void) {
     gfx_draw_pcx_full(0x1775);
@@ -430,7 +496,14 @@ static void draw_options(void) {
         "Use Arrows to move, then press Enter.\nEscape: Main Menu\n");
     for (int i = 0; i < 6; i++) {
         int y = 72 + i * 11;
-        draw_list_item(50, y, option_items[i], i + 1, 1,
+        const char *item = option_items[i];
+        char joybuf[32];
+        if (i == 4) {
+            snprintf(joybuf, sizeof(joybuf), " Turn Joystick %s ",
+                     (cfg_get_byte(0x52) & 1) ? "ON " : "OFF");
+            item = joybuf;
+        }
+        draw_list_item(50, y, item, i + 1, 1,
                        (g_opt_sel == i + 1));
     }
 }
@@ -573,10 +646,63 @@ static void draw_option_erase(void) {
 static void draw_option_password(void) {
     clear_screen_black();
     draw_text_box(0x48, 0, 3, 0, 3, "Set Password");
-    gfx_draw_text(5, 41, "Enter a new password:", ui_fg(), 8);
-    gfx_draw_text(5, 57, "Enter a hint:", ui_fg(), 8);
-    draw_text_box(0x04, 172, 3, 0, 3,
-        "Type entry, then press Enter.\nEscape: Options Menu\n");
+    gfx_draw_text(5, 32, "Enter a new password:", ui_fg(), 8);
+    gfx_rect(110, 50, 208, 69, ui_fg());
+    gfx_draw_text(115, 56, g_pw_draft, ui_fg(), 8);
+    if (!g_pw_editing_hint)
+        gfx_fill_rect(115 + (int)strlen(g_pw_draft) * 8, 61,
+                      115 + (int)strlen(g_pw_draft) * 8 + 8, 63, ui_fg());
+    gfx_draw_text(5, 77, "Enter a hint:", ui_fg(), 8);
+    gfx_rect(1, 95, 317, 114, ui_fg());
+    gfx_draw_text(6, 101, g_pw_hint_draft, ui_fg(), 8);
+    if (g_pw_editing_hint)
+        gfx_fill_rect(6 + (int)strlen(g_pw_hint_draft) * 8, 106,
+                      6 + (int)strlen(g_pw_hint_draft) * 8 + 8, 108, ui_fg());
+    gfx_draw_text(0, 167, "Type entry, then press Enter.", ui_fg(), 8);
+    gfx_draw_text(0, 176, "Escape: Options Menu", ui_fg(), 8);
+}
+
+static void draw_option_password_prompt(void) {
+    clear_screen_black();
+    draw_text_box(0x48, 0, 3, 0, 3, "Options");
+    gfx_draw_text(5, 32, "Enter the password:", ui_fg(), 8);
+    gfx_rect(80, 50, 238, 69, ui_fg());
+    gfx_draw_text(85, 56, g_pw_attempt, ui_fg(), 8);
+    if (!g_pw_rejected)
+        gfx_fill_rect(85 + (int)strlen(g_pw_attempt) * 8, 61,
+                      85 + (int)strlen(g_pw_attempt) * 8 + 8, 63, ui_fg());
+    char hint[64];
+    cfg_get_string(0x53, hint, 50);
+    if (hint[0]) gfx_draw_text_centered(115, hint, ui_fg(), 8);
+    if (g_pw_rejected) {
+        gfx_fill_rect(0, 67, 319, 131, 0);
+        gfx_rect(0, 67, 319, 131, ui_lines());
+        gfx_rect(2, 69, 317, 129, ui_lines());
+        gfx_draw_text_centered(81, "That password is not correct.", ui_fg(), 8);
+        gfx_draw_text_centered(99, "Please try again.", ui_fg(), 8);
+    }
+    gfx_draw_text(0, 167, "Type entry, then press Enter.", ui_fg(), 8);
+    gfx_draw_text(0, 176, "Escape: Main Menu", ui_fg(), 8);
+}
+
+static void draw_option_calibrate(void) {
+    clear_screen_black();
+    draw_text_box(0x48, 0, 3, 0, 3, "Calibrate Joystick");
+    static const char *prompts[7] = {
+        "Attach joystick to computer.",
+        "Center your joystick.",
+        "Position your joystick: left",
+        "Position your joystick: right",
+        "Position your joystick: up",
+        "Position your joystick: down",
+        "Your joystick is ready for use."
+    };
+    gfx_fill_rect(0, 81, 319, 118, 0);
+    gfx_rect(0, 81, 319, 118, ui_lines());
+    gfx_rect(2, 83, 317, 116, ui_lines());
+    gfx_draw_text_centered(95, prompts[g_cal_step % 7], ui_fg(), 8);
+    gfx_draw_text(0, 176, "Press Space Bar to continue.", ui_fg(), 8);
+    gfx_draw_text(0, 185, "Escape: Options Menu", ui_fg(), 8);
 }
 
 static void draw_name_entry(void) {
@@ -613,6 +739,7 @@ void ui_draw(void) {
         if (menu) memcpy(g_pal, menu->palette, 768);
     }
     switch (g_state) {
+    case ST_VERSION: draw_version(); break;
     case ST_TITLE: draw_title(); break;
     case ST_MENU: draw_main_menu(); break;
     case ST_MENU_PLAY_PROMPT: draw_prompt_instructions(); break;
@@ -625,6 +752,8 @@ void ui_draw(void) {
     case ST_OPT_CONTENT: draw_option_content(); break;
     case ST_OPT_ERASE: draw_option_erase(); break;
     case ST_OPT_PASSWORD: draw_option_password(); break;
+    case ST_OPT_PASSWORD_PROMPT: draw_option_password_prompt(); break;
+    case ST_OPT_CALIBRATE: draw_option_calibrate(); break;
     case ST_GAME: game_draw(); break;
     case ST_NAME_ENTRY: draw_name_entry(); break;
     case ST_PLAY_AGAIN: draw_play_again(); break;
@@ -728,6 +857,10 @@ static void update_content_from_keys(int key) {
 
 void ui_key(int key) {
     switch (g_state) {
+    case ST_VERSION:
+        g_version_timer = 0.0;
+        g_state = ST_TITLE;
+        break;
     case ST_TITLE:
         g_saved_palette[0] = g_saved_palette[0]; /* keep */
         ui_enter_menu();
@@ -749,7 +882,10 @@ void ui_key(int key) {
                 ui_enter_info(0, 6, ST_MENU);
                 break;
             case 4:
-                ui_enter_options();
+                if (cfg_get_byte(0x153))
+                    ui_enter_option_password_prompt();
+                else
+                    ui_enter_options();
                 break;
             case 5:
                 g_running = 0;
@@ -864,12 +1000,14 @@ void ui_key(int key) {
             case 3: ui_enter_option_erase(); break;
             case 4: ui_enter_option_password(); break;
             case 5: {
-                /* Toggle joystick flag at cfg 0x52 */
+                /* Toggle joystick enabled bit 0 at cfg 0x52. */
                 int v = cfg_get_byte(0x52);
                 cfg_set_byte(0x52, v ^ 1);
+                cfg_save_file();
                 break;
             }
             case 6:
+                ui_enter_option_calibrate();
                 break;
             }
         }
@@ -908,8 +1046,97 @@ void ui_key(int key) {
                 g_erase_target = 99;
         } else if (key == K_ESC) ui_enter_options();
         break;
-    case ST_OPT_PASSWORD:
-        if (key == K_ESC) ui_enter_options();
+    case ST_OPT_PASSWORD: {
+        char *field = g_pw_editing_hint ? g_pw_hint_draft : g_pw_draft;
+        int maxlen = g_pw_editing_hint ? 50 : 10;
+        if (key == K_ESC) {
+            if (g_pw_editing_hint) {
+                /* Hint cancel restores both strings but still rewrites the
+                   unchanged configuration (original 0xEBF7/0xEFE2 flow). */
+                strcpy(g_pw_draft, g_pw_old);
+                strcpy(g_pw_hint_draft, g_pw_old_hint);
+                cfg_save_file();
+            }
+            ui_enter_options();
+            g_opt_sel = 4;
+        } else if (key == K_BACKSPACE || key == K_LEFT) {
+            size_t n = strlen(field);
+            if (n > 0) field[n - 1] = 0;
+        } else if (key == K_ENTER) {
+            if (!g_pw_editing_hint) {
+                if (g_pw_draft[0] == 0) {
+                    g_pw_hint_draft[0] = 0;
+                    memset(g_cfg + 0x153, 0, 11);
+                    memset(g_cfg + 0x53, 0, 51);
+                    cfg_save_file();
+                    ui_enter_options();
+                    g_opt_sel = 4;
+                } else {
+                    g_pw_editing_hint = 1;
+                }
+            } else {
+                cfg_set_string(0x153, g_pw_draft, 10);
+                cfg_set_string(0x53, g_pw_hint_draft, 50);
+                cfg_save_file();
+                ui_enter_options();
+                g_opt_sel = 4;
+            }
+        }
+        (void)maxlen;
+        break;
+    }
+    case ST_OPT_PASSWORD_PROMPT: {
+        if (g_pw_rejected) {
+            if (key == K_ESC || key == K_ENTER || key == K_SPACE) {
+                g_pw_rejected = 0;
+                g_pw_attempt[0] = 0;
+            }
+            break;
+        }
+        if (key == K_ESC) {
+            ui_enter_menu();
+        } else if (key == K_BACKSPACE || key == K_LEFT) {
+            size_t n = strlen(g_pw_attempt);
+            if (n > 0) g_pw_attempt[n - 1] = 0;
+        } else if (key == K_ENTER) {
+            char saved[11];
+            cfg_get_string(0x153, saved, 10);
+            int match = 1;
+            for (int i = 0; ; i++) {
+                unsigned char a = (unsigned char)saved[i];
+                unsigned char b = (unsigned char)g_pw_attempt[i];
+                if (a >= 'A' && a <= 'Z') a = (unsigned char)(a - 'A' + 'a');
+                if (b >= 'A' && b <= 'Z') b = (unsigned char)(b - 'A' + 'a');
+                if (a != b) { match = 0; break; }
+                if (a == 0) break;
+            }
+            if (match) {
+                g_pw_attempt[0] = 0;
+                g_pw_rejected = 0;
+                ui_enter_options();
+            } else {
+                g_pw_attempt[0] = 0;
+                g_pw_rejected = 1;
+            }
+        }
+        break;
+    }
+    case ST_OPT_CALIBRATE:
+        if (key == K_ESC) {
+            ui_enter_options();
+        } else if (key == K_SPACE || key == K_ENTER) {
+            if (g_cal_step < 6) {
+                g_cal_step++;
+            } else {
+                /* Calibration transaction completes (detected/calibrated bit 1)
+                   without forcing the user's enabled bit 0. */
+                int flags = cfg_get_byte(0x52);
+                flags |= 0x02;
+                cfg_set_byte(0x52, flags);
+                cfg_save_file();
+                ui_enter_options();
+            }
+        }
         break;
     case ST_GAME:
         game_key(key);
@@ -945,13 +1172,36 @@ void ui_key(int key) {
 }
 
 void ui_text_input(const char *s) {
-    if (g_state != ST_NAME_ENTRY) return;
-    for (const char *p = s; *p && g_name_len < 25; p++) {
-        unsigned char c = (unsigned char)*p;
-        if (c >= 32 && c < 127) {
-            g_name_input[g_name_len++] = (char)c;
-            g_name_input[g_name_len] = 0;
+    if (g_state == ST_NAME_ENTRY) {
+        for (const char *p = s; *p && g_name_len < 25; p++) {
+            unsigned char c = (unsigned char)*p;
+            if (c >= 32 && c < 127) {
+                g_name_input[g_name_len++] = (char)c;
+                g_name_input[g_name_len] = 0;
+            }
         }
+        return;
+    }
+    if (g_state == ST_OPT_PASSWORD) {
+        char *field = g_pw_editing_hint ? g_pw_hint_draft : g_pw_draft;
+        size_t n = strlen(field);
+        int maxlen = g_pw_editing_hint ? 50 : 10;
+        int lo = g_pw_editing_hint ? 32 : 33;
+        for (const char *p = s; *p && (int)n < maxlen; p++) {
+            unsigned char c = (unsigned char)*p;
+            if (c >= lo && c <= 126) field[n++] = (char)c;
+        }
+        field[n] = 0;
+        return;
+    }
+    if (g_state == ST_OPT_PASSWORD_PROMPT) {
+        if (g_pw_rejected) return;
+        size_t n = strlen(g_pw_attempt);
+        for (const char *p = s; *p && n < 10; p++) {
+            unsigned char c = (unsigned char)*p;
+            if (c >= 33 && c <= 126) g_pw_attempt[n++] = (char)c;
+        }
+        g_pw_attempt[n] = 0;
     }
 }
 

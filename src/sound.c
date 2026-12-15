@@ -811,6 +811,26 @@ static void play_effect_stream(uint8_t stream, uint32_t delay_ms, int bypass_gat
     SDL_UnlockAudioDevice(g_dev);
 }
 
+void sound_play_adli(int bank_id, int stream) {
+    if (!g_sound_enabled || !g_driver_present()) return;
+    const uint8_t *data = NULL;
+    size_t size = 0;
+    if (g_speaker_effects) {
+        data = nm_psnd; size = sizeof(nm_psnd);
+    } else {
+        const NmBlob *b = nm_get_adli(bank_id);
+        if (!b) return;
+        data = b->data; size = b->len;
+    }
+    MeccSound snd = decode_mecc(data, size, (uint8_t)stream);
+    if (!snd.valid) { sound_free(&snd); return; }
+    if (!g_dev) { sound_free(&snd); return; }
+    SDL_LockAudioDevice(g_dev);
+    install_effect_locked(&snd, 0);
+    sound_free(&snd);
+    SDL_UnlockAudioDevice(g_dev);
+}
+
 static int g_driver_present(void) { return g_sound_driver_ok; }
 
 void sound_init(void) {

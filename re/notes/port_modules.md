@@ -78,9 +78,14 @@ module reproduces and the exact constants/coordinates used.
 All coordinates, strings, colours and flags were taken from the corresponding
 assembly routines.
 
-* **Title screen** (`0x1289d`): PCX `0x1775`; text box flags `0x140`, top bound
-  `0x0fff` -> centered text `Press a key for Muncher Menu` at y=185 in black
-  (index 0).  Any key enters the main menu.
+* **Startup version page** (`0x121b6`): white page from the original
+  `LOGO.256` PCX palette/bitmap (embedded as `nm_logo256_pix/pal`), centered
+  black `Number Munchers` at y=35, `Version 1.1` at y=47, logo at y=75, and
+  `Copyright 1990, 1991, MECC` at y=185.  Any key or 300 original public PIT
+  ticks (~10.3 s) advances to the splash.
+* **Splash/title screen** (`0x1289d`): PCX `0x1775`; text box flags `0x140`,
+  top bound `0x0fff` -> centered text `Press a key for Muncher Menu` at y=185
+  in black (index 0).  Any key enters the main menu.
 * **Main menu** (`0xe7e3`, widget `0xe00b`, list draw `0xd730` / `0xdcc3`):
   PCX `0x1779`; footer `Use Arrows to move, then press Enter.` at (10,170) white;
   list items `" Play Number Munchers "`, `" Hall of Fame "`, `" Information "`,
@@ -140,6 +145,27 @@ assembly routines.
   `Choose a Hall of Fame to erase:` at (5,41); numbered list of enabled modes
   plus ` Erase ALL Lists `; Y/N confirmation; deletes one mode block or all
   blocks in `nm.cfg`.
+* **Password editor/gate** (`0xEA21`, `0xECC4`): Options opens a password
+  editor (10-character `!-~` password, then 50-character ` -~` hint; empty
+  password clears both; Escape cancels, with the original unchanged-save
+  quirk after hint cancellation).  Configuration stores the hint string at
+  offset `0x53` and password at `0x153`.  Selecting Options while a password
+  exists opens the Options password prompt (box `(80,50)-(238,69)`, hint at
+  y=115, case-insensitive exact-length comparison, wrong-password modal at
+  `(0,67)-(319,131)` with `That password is not correct.` / `Please try
+  again.`).
+* **Joystick controls** (`0x1305d`): Options item 5 toggles enabled bit 0 at
+  config `0x52`; item 6 opens the Calibrate Joystick page with the recovered
+  attach/center/left/right/up/down/ready prompts in the `(0,81)-(319,118)`
+  modal, committing calibrated bit 1 on completion and saving config.
+* **Level-complete cartoon scenes**: every third completed visible level
+  selects the next scene from the original five-entry shuffled `0x101`
+  cartoon order (reset at level 1), loads SCPT `2012/2014/2016/2018/2020` with
+  the recovered per-scene thread orders, ticks at the original 10 Hz rate,
+  composes the 320x200 scene from BTMP/PCXF frames onto the white retained
+  surface, dispatches opcode-0D events through the current ADLI scene bank
+  (`event+3`; PSND 11 in speaker mode), and advances the cartoon order at
+  teardown.
 * **Name entry**: "You made it into the / Number Munchers Hall of Fame!" plus
   input box; Enter inserts into the mode's Hall of Fame block (count at +0,
   10 entries × 30 bytes at +6, name[26] + uint32 score), saves `nm.cfg`.

@@ -21,6 +21,8 @@ void sound_close_audio(void);
 void sound_event(int id);
 /* Direct wrapper 0x10d20: stop all driver channels (GSND stream 0). */
 void sound_stop_all(void);
+/* Scene-bank callback (original wrapper adds 3; ADLI 11..15 / PSND 11). */
+void sound_play_adli(int bank_id, int stream);
 /* Alt+P device switch (original 0xd214 branch semantics). */
 void sound_toggle_speaker(void);
 
