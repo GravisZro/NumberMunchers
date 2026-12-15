@@ -24,6 +24,8 @@
   `nm_rand32`, `nm_seed_rng`).
 * `src/troggle.c` – Troggle AI, species cell effects, spawning, movement
   controllers, catch/death animation, and overlap checks.
+* `src/draw.c` – board/HUD/modal/attract-wipe rendering, scene surface
+  compositing, and entity/vertical-text drawing.
 * `src/scene.c` – recovered SCPT cartoon script VM (threads, movement, frame
   changes, waits, loops, synchronization, baked retain layers, callbacks).
 * `src/sound.c`, `src/opl_emu.cpp` – recovered MECC GSND/PSND/ADLI sequencer,
