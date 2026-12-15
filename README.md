@@ -22,9 +22,16 @@ cmake --build build-win64 -j
 
 ## Gameplay
 
-Controls: arrows / I J K M / A Z move, Space munches, Enter pauses, Esc asks
-to quit.  Alt+S toggles sound effects, Alt+M toggles music and Alt+P switches
-between AdLib (YM3812) and PC-speaker effects.  Options can change difficulty,
-edit content ranges, erase Hall of Fame, set password and toggle joystick.
-`nm.cfg` in the working directory is loaded/saved in the original MECC
-configuration format; if absent the embedded `CONF` defaults are used.
+- **Move:** Arrow keys, `I`/`J`/`K`/`M`, or `A`/`Z`
+- **Munch:** `Space`
+- **Pause:** `Enter`
+- **Quit:** `Esc` (asks for confirmation)
+- **Toggle sound effects:** `Alt+S`
+- **Toggle music:** `Alt+M`
+- **Switch effects device:** `Alt+P` (AdLib/YM3812 or PC speaker)
+
+Options can change difficulty, edit content ranges, erase the Hall of Fame, set
+the password, and toggle the joystick.
+
+`nm.cfg` in the working directory is loaded and saved in the original MECC
+configuration format; if absent, the embedded `CONF` defaults are used.
