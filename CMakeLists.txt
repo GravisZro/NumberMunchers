@@ -43,3 +43,33 @@ else()
   target_include_directories(nm PRIVATE ${SDL2_INCLUDE_DIRS})
   target_link_libraries(nm PRIVATE ${SDL2_LIBRARIES} m)
 endif()
+
+include(CTest)
+option(NM_BUILD_TESTS "Build Unicorn-based gameplay comparison tests" ON)
+if(NM_BUILD_TESTS AND NOT MINGW)
+  find_path(UNICORN_INCLUDE_DIR NAMES unicorn/unicorn.h)
+  find_library(UNICORN_LIBRARY NAMES unicorn)
+  if(UNICORN_INCLUDE_DIR AND UNICORN_LIBRARY)
+    add_executable(nm_gameplay_tests
+      tests/test_gameplay.c tests/orig_vm.c tests/test_stubs.c
+      src/gfx.c src/data.c src/ui.c src/assets.c src/scene.c src/sound.c
+      src/opl_emu.cpp src/nuked/opl3.c)
+    target_include_directories(nm_gameplay_tests PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/src
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests
+      ${UNICORN_INCLUDE_DIR}
+      ${SDL2_INCLUDE_DIRS})
+    if(TARGET SDL2::SDL2)
+      target_link_libraries(nm_gameplay_tests PRIVATE
+        SDL2::SDL2 m ${UNICORN_LIBRARY})
+    else()
+      target_link_libraries(nm_gameplay_tests PRIVATE
+        ${SDL2_LIBRARIES} m ${UNICORN_LIBRARY})
+    endif()
+    target_compile_definitions(nm_gameplay_tests PRIVATE
+      NM_ORIGINAL_EXE="${CMAKE_CURRENT_SOURCE_DIR}/re/work/NM_UNP.EXE")
+    add_test(NAME nm_gameplay_tests COMMAND nm_gameplay_tests)
+  else()
+    message(STATUS "Unicorn not found; gameplay comparison tests disabled")
+  endif()
+endif()

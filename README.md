@@ -12,6 +12,16 @@ cmake --build build
 ./build/nm
 ```
 
+## Tests
+
+Gameplay unit tests run the original DOS code under Unicorn and compare the
+results with the C port (requires the Unicorn development library):
+
+```sh
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
 ## Gameplay
 
 - **Move:** Arrow keys, `I`/`J`/`K`/`M`, or `A`/`Z`

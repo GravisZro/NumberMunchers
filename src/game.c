@@ -670,8 +670,10 @@ static void dir_to_muncher_96b9(int idx, int *out_dir, int *out_dist) {
     Entity *e = &g_game.entities[idx];
     int mc = g_game.entities[0].cell;
     if (mc < 0 || g_game.safe_zone[mc] == 1) {
-        *out_dir = 0x5a0;
-        *out_dist = 0;
+        /* 0x96b9 writes the 0x5a0 sentinel into the distance out-parameter
+           (bp-4) and 0 into the direction out-parameter (bp-8). */
+        *out_dir = 0;
+        *out_dist = 0x5a0;
         return;
     }
     int dx = e->x - g_game.entities[0].x;
