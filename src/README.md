@@ -15,6 +15,8 @@
   safe-zone/Time Out jobs, attract/demo auto-player and transitions
   (board → terminal feedback → hold → Wipe → Hall → Wipe → logo → next board),
   and level-complete cartoon scenes every third completed level.
+* `src/mathfuncs.c` – target/cell generation, arithmetic expression generation,
+  decoys, prime/divisor helpers, and factor-pair examples.
 * `src/scene.c` – recovered SCPT cartoon script VM (threads, movement, frame
   changes, waits, loops, synchronization, baked retain layers, callbacks).
 * `src/sound.c`, `src/opl_emu.cpp` – recovered MECC GSND/PSND/ADLI sequencer,
