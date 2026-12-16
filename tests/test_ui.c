@@ -1,0 +1,203 @@
+/* UI/joystick oracle tests.  Includes src/ui.c directly for white-box access
+   to the calibration state; platform joystick input is supplied by controllable
+   test globals. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+
+#include "../src/ui.c"
+
+#ifndef NM_ORIGINAL_EXE
+#define NM_ORIGINAL_EXE "re/work/NM_UNP.EXE"
+#endif
+
+static int g_checks, g_failures;
+static char t_case[96];
+
+static int t_joy_present;
+static int t_joy_x, t_joy_y;
+static int t_joy_buttons[4];
+
+int nm_joy_present(void) { return t_joy_present; }
+void nm_joy_axes(int *x, int *y) {
+    if (x) *x = t_joy_x;
+    if (y) *y = t_joy_y;
+}
+int nm_joy_button(int b) {
+    if (b < 0 || b >= 4) return 0;
+    return t_joy_buttons[b];
+}
+int nm_mouse_take_click(int *x, int *y) {
+    if (x) *x = 0;
+    if (y) *y = 0;
+    return 0;
+}
+
+static void check_i32(const char *what, int got, int want)
+{
+    g_checks++;
+    if (got != want) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] %s: got %d (0x%x), expected %d (0x%x)\n",
+                t_case, what, got, got, want, want);
+    }
+}
+
+static int map_orig_key(int code)
+{
+    switch (code) {
+    case 0xc8: return K_UP;
+    case 0xcd: return K_RIGHT;
+    case 0xd0: return K_DOWN;
+    case 0xcb: return K_LEFT;
+    case 0x0d: return K_ENTER;
+    case 0x20: return K_SPACE;
+    default: return 0;
+    }
+}
+
+static void load_orig_key_table(uint8_t table[64])
+{
+    FILE *f = fopen(NM_ORIGINAL_EXE, "rb");
+    if (!f) {
+        fprintf(stderr, "ui tests: cannot open original executable\n");
+        exit(2);
+    }
+    uint8_t hdr[32];
+    if (fread(hdr, 1, 32, f) != 32) { fclose(f); exit(2); }
+    uint32_t hdr_size = (uint32_t)(hdr[8] | (hdr[9] << 8)) * 16u;
+    /* Table is DGROUP:0x54c; DGROUP paragraph 0x2734 maps at linear
+       0x27340 in the loaded image. */
+    uint32_t file_off = hdr_size + 0x27340u + 0x54cu;
+    if (fseek(f, (long)file_off, SEEK_SET) != 0 ||
+        fread(table, 1, 64, f) != 64) {
+        fclose(f);
+        exit(2);
+    }
+    fclose(f);
+}
+
+static void test_joystick_mapping(void)
+{
+    uint8_t table[64];
+    load_orig_key_table(table);
+    cfg_set_defaults();
+    cfg_set_byte(0x52, 0x01);
+    cfg_set_word(0x86, 200); /* y low */
+    cfg_set_word(0x88, 800); /* y high */
+    cfg_set_word(0x8c, 200); /* x low */
+    cfg_set_word(0x8a, 800); /* x high */
+    g_state = ST_MENU;
+
+    static const int axes[] = { 0, 199, 200, 201, 512, 799, 800, 801, 1023 };
+    int cases = 0;
+    for (size_t xi = 0; xi < sizeof(axes) / sizeof(axes[0]); xi++) {
+        for (size_t yi = 0; yi < sizeof(axes) / sizeof(axes[0]); yi++) {
+            for (int btns = 0; btns < 4; btns++) {
+                int ax = axes[xi], ay = axes[yi];
+                t_joy_present = 1;
+                t_joy_x = ax; t_joy_y = ay;
+                t_joy_buttons[0] = btns & 1;
+                t_joy_buttons[1] = (btns >> 1) & 1;
+                t_joy_buttons[2] = t_joy_buttons[3] = 0;
+                int mask = 0;
+                if (ay < 200) mask |= 0x01;
+                if (ay > 800) mask |= 0x04;
+                if (ax < 200) mask |= 0x08;
+                if (ax > 800) mask |= 0x02;
+                if (btns & 2) mask |= 0x10;
+                if (btns & 1) mask |= 0x20;
+                int want = map_orig_key(table[mask]);
+                g_joy_hold_key = 0;
+                g_joy_hold_ticks = 0;
+                snprintf(t_case, sizeof(t_case), "map_x%d_y%d_b%d",
+                         ax, ay, btns);
+                int got = ui_poll_joystick();
+                check_i32("joystick key", got, want);
+                cases++;
+            }
+        }
+    }
+    printf("joystick mapping: %d axis/button cases matched original table\n",
+           cases);
+
+    /* Disabled or uncalibrated config gates all input. */
+    cfg_set_byte(0x52, 0x00);
+    t_joy_x = 0; t_joy_y = 0; t_joy_buttons[0] = 1;
+    check_i32("disabled joystick", ui_poll_joystick(), 0);
+    cfg_set_byte(0x52, 0x01);
+    cfg_set_word(0x86, 0);
+    check_i32("uncalibrated joystick", ui_poll_joystick(), 0);
+
+    /* Press-edge versus held direction repeat state. */
+    cfg_set_word(0x86, 200);
+    t_joy_x = 512; t_joy_y = 0;
+    t_joy_buttons[0] = t_joy_buttons[1] = 0;
+    t_joy_buttons[2] = t_joy_buttons[3] = 0;
+    g_joy_hold_key = 0; g_joy_hold_ticks = 0;
+    check_i32("held direction initial press", ui_poll_joystick(), K_UP);
+    check_i32("held direction suppressed", ui_poll_joystick(), 0);
+    int repeats = 0;
+    for (int i = 0; i < 40; i++)
+        if (ui_poll_joystick() == K_UP) repeats++;
+    check_i32("held direction repeats", repeats > 0, 1);
+}
+
+static void test_calibration_thresholds(void)
+{
+    cfg_set_defaults();
+    t_joy_present = 1;
+    ui_enter_option_calibrate();
+    snprintf(t_case, sizeof(t_case), "calibration");
+    check_i32("cal step initial", g_cal_step, 0);
+    ui_update(0.0);
+    check_i32("cal step after attach", g_cal_step, 1);
+
+    /* Original 0x13050: center captures raw axes 0/1. */
+    t_joy_x = 500; t_joy_y = 520;
+    ui_key(K_SPACE);
+    check_i32("center x", g_cal_center_x, 500);
+    check_i32("center y", g_cal_center_y, 520);
+    check_i32("cal step after center", g_cal_step, 2);
+
+    /* Left (axis 0 low): xlow = center - (center-ax)/2 */
+    t_joy_x = 100; t_joy_y = 520;
+    ui_key(K_SPACE);
+    check_i32("xlow threshold", g_cal_x_low, 500 - ((500 - 100) >> 1));
+    check_i32("cal step left", g_cal_step, 3);
+
+    /* Right (axis 0 high): xhigh = center + (ax-center)/2 */
+    t_joy_x = 900; t_joy_y = 520;
+    ui_key(K_SPACE);
+    check_i32("xhigh threshold", g_cal_x_high, 500 + ((900 - 500) >> 1));
+    check_i32("cal step right", g_cal_step, 4);
+
+    /* Up (axis 1 low): ylow = center - (center-ay)/2 */
+    t_joy_x = 500; t_joy_y = 120;
+    ui_key(K_SPACE);
+    check_i32("ylow threshold", g_cal_y_low, 520 - ((520 - 120) >> 1));
+    check_i32("cal step up", g_cal_step, 5);
+
+    /* Down (axis 1 high): yhigh = center + (ay-center)/2 */
+    t_joy_x = 500; t_joy_y = 920;
+    ui_key(K_SPACE);
+    check_i32("yhigh threshold", g_cal_y_high, 520 + ((920 - 520) >> 1));
+    check_i32("cal step down", g_cal_step, 6);
+
+    /* Leave calibration before the final save step. */
+    g_state = ST_MENU;
+}
+
+int main(void)
+{
+    test_joystick_mapping();
+    test_calibration_thresholds();
+    if (g_failures) {
+        fprintf(stderr, "%d/%d checks failed\n", g_failures, g_checks);
+        return 1;
+    }
+    printf("ui tests ok: %d checks matched original joystick/calibration\n",
+           g_checks);
+    return 0;
+}

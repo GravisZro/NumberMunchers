@@ -506,3 +506,15 @@ music-class events other than streams 16 and 38, while the original forwards
 `id & 0x7f` for every music-class event; stream 0 now retires all channels and
 streams 1..15 play the corresponding GSND stream.
 
+Joystick polling (`ui_poll_joystick`) now follows the original `0x133b0` /
+`0x1330c` direction and button mapping instead of a priority chain: it builds
+the original 6-bit mask (axis-1 low=up 0x01, axis-0 high=right 0x02,
+axis-1 high=down 0x04, axis-0 low=left 0x08, button 1=Enter 0x10, button
+0=Space 0x20) and applies the DS:0x54c 64-entry key table semantics, so
+opposite-direction combinations yield no key and button bits override
+directions (button 0 over button 1).  `tests/test_ui.c` (`nm_ui_tests`) reads
+the original key table directly from `re/work/NM_UNP.EXE` and compares all
+324 axis/boundary/button combinations, disabled/uncalibrated gates, press-edge
+and held-direction repeat behavior, plus the original midpoint calibration
+threshold formulas for X/Y low/high bounds.
+

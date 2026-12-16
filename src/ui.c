@@ -1632,17 +1632,41 @@ int ui_poll_joystick(void) {
     if (g_state == ST_OPT_CALIBRATE || g_state == ST_NAME_ENTRY ||
         g_state == ST_OPT_PASSWORD || g_state == ST_OPT_PASSWORD_PROMPT)
         return 0;
+    /* 0x133b0: enabled bit 0 and calibrated thresholds (word 86 nonzero). */
     if (!(cfg_get_byte(0x52) & 0x01)) return 0;
     if (cfg_get_word(0x86) == 0) return 0;
     int ax = 0, ay = 0;
     nm_joy_axes(&ax, &ay);
+    /* 0x1330c builds the original 6-bit direction/button mask, then indexes
+       the DS:0x54c 64-entry key table:
+         bit 0x01 axis1 < low   = up
+         bit 0x02 axis0 > high  = right
+         bit 0x04 axis1 > high  = down
+         bit 0x08 axis0 < low   = left
+         bit 0x10 button 1      = Enter
+         bit 0x20 button 0      = Space
+       Combinations of opposite directions index zero entries; button bits
+       occupy table regions that override direction bits (button 0 wins over
+       button 1). */
+    int bits = 0;
+    if (ay < cfg_get_word(0x86)) bits |= 0x01;
+    if (ay > cfg_get_word(0x88)) bits |= 0x04;
+    if (ax < cfg_get_word(0x8c)) bits |= 0x08;
+    if (ax > cfg_get_word(0x8a)) bits |= 0x02;
+    if (nm_joy_button(1)) bits |= 0x10;
+    if (nm_joy_button(0)) bits |= 0x20;
     int key = 0;
-    if (ay < cfg_get_word(0x86)) key = K_UP;
-    else if (ax > cfg_get_word(0x8a)) key = K_RIGHT;
-    else if (ay > cfg_get_word(0x88)) key = K_DOWN;
-    else if (ax < cfg_get_word(0x8c)) key = K_LEFT;
-    else if (nm_joy_button(0)) key = K_SPACE;
-    else if (nm_joy_button(1)) key = K_ENTER;
+    if (bits & 0x20) key = K_SPACE;
+    else if (bits & 0x10) key = K_ENTER;
+    else {
+        switch (bits) {
+        case 0x01: key = K_UP; break;
+        case 0x02: key = K_RIGHT; break;
+        case 0x04: key = K_DOWN; break;
+        case 0x08: key = K_LEFT; break;
+        default: key = 0; break;
+        }
+    }
     if (key == 0) {
         g_joy_hold_key = 0;
         g_joy_hold_ticks = 0;
