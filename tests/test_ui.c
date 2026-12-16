@@ -375,6 +375,27 @@ static void test_password_flow(void)
               cfg_get_word(0x34), 2);
     check_i32("range cancel restores upper",
               cfg_get_word(0x3e), 9);
+
+    /* Operations dialog: all-off Enter shows the error modal; only
+       Space/Enter/Esc dismiss, leaving the dialog open and editable. */
+    for (int k = 0; k < 4; k++) cfg_set_byte(0x4a + k, 0);
+    g_content_row = 3;
+    g_content_col = 3;
+    ui_key(K_SPACE);
+    check_i32("ops dialog open", g_content_dialog, 3);
+    ui_key(K_ENTER);
+    check_i32("ops all-off error", g_content_error, 1);
+    ui_key('x');
+    check_i32("ops error modal ignores other key", g_content_error, 1);
+    ui_key(K_SPACE);
+    check_i32("ops error dismissed", g_content_error, 0);
+    check_i32("ops dialog stays open", g_content_dialog, 3);
+    ui_key(K_SPACE);
+    check_i32("ops toggle enables selected row", cfg_get_byte(0x4a), 1);
+    check_i32("ops space clears error", g_content_error, 0);
+    ui_key(K_ESC);
+    check_i32("ops escape restores mask", cfg_get_byte(0x4a), 0);
+    check_i32("ops escape closes dialog", g_content_dialog, 0);
     ui_key(K_ESC);
     check_i32("content escape reverts working copy", g_state, ST_OPTIONS);
     check_i32("content backup restored original lower",
@@ -551,6 +572,33 @@ static void test_generic_yesno_prompts(void)
     gfx_transition_cancel();
     memset(&g_game, 0, sizeof(g_game));
     ui_enter_menu();
+
+    /* In-game quit confirm mouse uses generic select-then-activate: clicking
+       the non-selected choice only selects it; clicking the selected choice
+       activates it. */
+    memset(&g_game, 0, sizeof(g_game));
+    g_game.quit_confirm = 1;
+    GameRenderState mrs;
+    game_key(K_RIGHT); /* default selection No */
+    game_mouse_click(130, 114);
+    game_get_render_state(&mrs);
+    check_i32("quit mouse click Yes selects Yes", mrs.quit_sel, 1);
+    check_i32("quit mouse click Yes does not confirm", g_game.quit_confirm, 1);
+    game_mouse_click(130, 114);
+    check_i32("quit mouse click selected Yes confirms", g_game.quit_confirm, 0);
+    check_i32("quit mouse Yes aborts game", g_game.aborted, 1);
+    check_i32("quit mouse Yes sets game over", g_game.game_over, 1);
+
+    memset(&g_game, 0, sizeof(g_game));
+    g_game.quit_confirm = 1;
+    game_key(K_LEFT); /* select Yes */
+    game_mouse_click(178, 114);
+    game_get_render_state(&mrs);
+    check_i32("quit mouse click No selects No", mrs.quit_sel, 2);
+    check_i32("quit mouse click No does not confirm", g_game.quit_confirm, 1);
+    game_mouse_click(178, 114);
+    check_i32("quit mouse click selected No confirms", g_game.quit_confirm, 0);
+    check_i32("quit mouse No keeps game", g_game.aborted, 0);
 
     /* In-game quit confirm uses same generic widget and confirms on any
        non-selection key, including Space/letters. */

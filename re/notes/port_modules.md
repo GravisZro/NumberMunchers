@@ -750,3 +750,11 @@ and fixed the original validation feedback path:
   reflected in the white-box UI tests; total UI pixel-oracle coverage is 65
   screens.
 
+Added a full quit-confirmation pixel oracle (`0x0c5b3` prompt box plus the
+generic Yes/No widget labels/highlight), bringing UI pixel-oracle coverage to
+66 screens, and a white-box content operations-dialog modal test.  Also fixed
+in-game quit-confirm mouse input to use the original generic widget
+select-then-activate behavior: clicking the non-selected choice only moves the
+selection, while clicking the already-selected Yes/No confirms it; previously
+a single click on either choice always confirmed immediately.
+

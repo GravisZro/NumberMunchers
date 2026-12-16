@@ -1693,6 +1693,32 @@ static void test_content_ops_error_oracle(void)
     cfg_set_defaults();
 }
 
+static void test_quit_confirm_oracle(void)
+{
+    g_case = "ui_quit_confirm_oracle";
+    OrigVm *vm = open_render_vm();
+    init_ui_palette();
+    gfx_clear(0);
+    g_capture_requested = 1;
+    g_captured = 0;
+    if (orig_vm_call(vm, 0x0c5bu, 0x0003u, NULL, 0, NULL, NULL) != 0) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] VM quit confirm failed\n", g_case);
+    }
+    g_capture_requested = 0;
+    if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture\n", g_case); }
+    memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
+    memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
+    orig_vm_close(vm);
+
+    cfg_set_defaults();
+    ui_init();
+    init_ui_palette();
+    gfx_clear(0);
+    ui_draw_quit_confirm(2);
+    compare_screen("quit confirmation");
+}
+
 int main(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -1700,6 +1726,7 @@ int main(int argc, char **argv)
     test_title_oracle();
     test_erase_all_oracle();
     test_play_again_oracle();
+    test_quit_confirm_oracle();
     test_difficulty_oracle();
     test_prompt_instructions_oracle();
     test_options_oracle();

@@ -1127,12 +1127,15 @@ void game_mouse_click(int x, int y) {
     if (game_attract_active()) return;
     if (g_msg_modal) { game_key(K_SPACE); return; }
     if (g_game.quit_confirm) {
+        /* Generic 0xd430 Yes/No widget mouse semantics: clicking a different
+           choice only selects it; clicking the already-selected choice
+           activates it (same as the UI menu/yes-no dialogs). */
         if (x >= 113 && x <= 157 && y >= 109 && y <= 118) {
-            g_quit_sel = 1;
-            game_key(K_ENTER);
+            if (g_quit_sel == 1) game_key(K_ENTER);
+            else g_quit_sel = 1;
         } else if (x >= 163 && x <= 199 && y >= 109 && y <= 118) {
-            g_quit_sel = 2;
-            game_key(K_ENTER);
+            if (g_quit_sel == 2) game_key(K_ENTER);
+            else g_quit_sel = 2;
         }
         return;
     }
