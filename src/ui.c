@@ -232,9 +232,9 @@ static void draw_text_box(int flags, int top, uint8_t fg, uint8_t bg,
         int x;
         if ((flags & 0x40) && (w > 0) && (319 - 10 > w)) {
             x = (319 - w) / 2;
-        } else if (flags & 0x10) {
-            x = 5;
         } else {
+            /* 0xade8 in the original tests flags against an immediate 0
+               (effectively dead), so non-centred lines always start at 0. */
             x = 0;
         }
         gfx_draw_text(x, cy + i * lineh, line, color, 8);
@@ -744,7 +744,8 @@ static void draw_play_again(void) {
     clean_mode_name(g_game.selected_mode, mode, sizeof(mode));
     snprintf(buf, sizeof(buf), "Do you want to play %s again?", mode);
     int w = (int)strlen(buf) * 8;
-    gfx_draw_text((320 - w) / 2, 85, buf, ui_fg(), 8);
+    /* 0x1056:0xc center helper uses screenWidth/2 +20 - width/2 = 164-w/2. */
+    gfx_draw_text(164 - w / 2, 85, buf, ui_fg(), 8);
     int sel = g_prompt_return; /* 0=Yes, 1=No */
     draw_list_item(115, 105, " Yes ", 1, 0, sel == 0);
     draw_list_item(165, 105, " No ", 2, 0, sel == 1);
@@ -999,7 +1000,7 @@ static void draw_option_erase(void) {
         clear_screen_black();
         draw_text_box(0x48, 0, 3, 0, 3, "Erase Hall of Fame: ALL lists");
         draw_text_box(0x04, 172, 3, 0, 3,
-            "Use Arrows to move, then press Enter.\nEscape: Cancel\n");
+            "Use Arrows to move, then press Enter.\nEscape: Cancel");
         draw_text_box(0xc0, 0, 3, 0, 3,
             "You are about to PERMANENTLY delete ALL\n"
             "of the entries from ALL of the Hall of \n"

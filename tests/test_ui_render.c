@@ -1,0 +1,509 @@
+/* Original-vs-C UI rendering oracle.  Executes original UI drawing routines
+   under Unicorn with low-level graphics primitives intercepted and replayed
+   against the reconstructed framebuffer, then compares pixels byte-for-byte
+   with src/ui.c. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+
+#include "orig_vm.h"
+#include "../src/game.h"
+#include "../src/ui.c"
+
+#ifndef NM_ORIGINAL_EXE
+#define NM_ORIGINAL_EXE "re/work/NM_UNP.EXE"
+#endif
+
+static int g_checks, g_failures;
+static const char *g_case = "init";
+
+static int t_joy_present;
+static int t_joy_x, t_joy_y;
+static int t_joy_buttons[4];
+int nm_joy_present(void) { return t_joy_present; }
+void nm_joy_axes(int *x, int *y) { if (x) *x = t_joy_x; if (y) *y = t_joy_y; }
+int nm_joy_button(int b) { return (b >= 0 && b < 4) ? t_joy_buttons[b] : 0; }
+int nm_mouse_take_click(int *x, int *y) { if (x) *x = 0; if (y) *y = 0; return 0; }
+
+static void check_i32(const char *what, int got, int want)
+{
+    g_checks++;
+    if (got != want) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] %s: got %d, expected %d\n",
+                g_case, what, got, want);
+    }
+}
+
+static uint8_t g_ref_fb[SCREEN_W * SCREEN_H];
+static uint8_t g_ref_pal[768];
+
+typedef struct {
+    int curx, cury;
+    int fg, bg, bgi;
+    int font; /* 8 or 5 */
+    int clear_count;
+} RefCtx;
+
+static RefCtx g_ref;
+
+/* --- low-level primitive hooks executing into the shared gfx framebuffer --- */
+static void hook_gotoxy(OrigVm *vm, void *u, uint32_t a)
+{
+    (void)u; (void)a;
+    g_ref.curx = orig_vm_stack16(vm, 2);
+    g_ref.cury = orig_vm_stack16(vm, 3);
+    orig_vm_set_ax_dx(vm, 0, 0);
+}
+static void hook_getmaxx(OrigVm *vm, void *u, uint32_t a)
+{
+    (void)u; (void)a;
+    orig_vm_set_ax_dx(vm, 319, 0);
+}
+static void hook_getmaxy(OrigVm *vm, void *u, uint32_t a)
+{
+    (void)u; (void)a;
+    orig_vm_set_ax_dx(vm, 199, 0);
+}
+static void hook_lineheight(OrigVm *vm, void *u, uint32_t a)
+{
+    (void)u; (void)a;
+    orig_vm_set_ax_dx(vm, 9, 0);
+}
+static void hook_textwidth(OrigVm *vm, void *u, uint32_t a)
+{
+    (void)u; (void)a;
+    uint16_t off = orig_vm_stack16(vm, 2);
+    uint16_t seg = orig_vm_stack16(vm, 3);
+    char buf[512];
+    int n = 0;
+    uint32_t p = (uint32_t)seg * 16u + off;
+    for (; n < (int)sizeof(buf) - 1; n++) {
+        uint8_t c = orig_vm_read8(vm, p + (uint32_t)n);
+        if (!c) break;
+        buf[n] = (char)c;
+    }
+    buf[n] = 0;
+    int w = 0;
+    if (g_ref.font == 5) {
+        for (int i = 0; i < n; i++) {
+            unsigned char c = (unsigned char)buf[i];
+            if (c >= 0x20 && c <= 0x7a) w += nm_font5_width[c - 0x20];
+        }
+    } else {
+        for (int i = 0; i < n; i++)
+            if (buf[i] != '\n' && buf[i] != '\r') w += 8;
+    }
+    orig_vm_set_ax_dx(vm, (uint16_t)w, 0);
+}
+static void hook_setfont(OrigVm *vm, void *u, uint32_t a)
+{
+    (void)u; (void)a;
+    uint16_t h = orig_vm_stack16(vm, 2);
+    g_ref.font = (h == 2) ? 5 : 8;
+    orig_vm_set_ax_dx(vm, 0, 0);
+}
+static void hook_settextcolor(OrigVm *vm, void *u, uint32_t a)
+{
+    (void)u; (void)a;
+    g_ref.bg = orig_vm_stack16(vm, 2) & 0xff;
+    g_ref.fg = orig_vm_stack16(vm, 3) & 0xff;
+    orig_vm_set_ax_dx(vm, 0, 0);
+}
+static void hook_setstyle(OrigVm *vm, void *u, uint32_t a)
+{
+    (void)u; (void)a;
+    orig_vm_set_ax_dx(vm, 0, 0);
+}
+static void hook_setcolor(OrigVm *vm, void *u, uint32_t a)
+{
+    (void)u; (void)a;
+    g_ref.bgi = orig_vm_stack16(vm, 2) & 0xff;
+    orig_vm_set_ax_dx(vm, 0, 0);
+}
+static void hook_drawtext(OrigVm *vm, void *u, uint32_t a)
+{
+    (void)u; (void)a;
+    uint16_t off = orig_vm_stack16(vm, 2);
+    uint16_t seg = orig_vm_stack16(vm, 3);
+    char buf[1024];
+    int n = 0;
+    uint32_t p = (uint32_t)seg * 16u + off;
+    for (; n < (int)sizeof(buf) - 1; n++) {
+        uint8_t c = orig_vm_read8(vm, p + (uint32_t)n);
+        if (!c) break;
+        buf[n] = (char)c;
+    }
+    buf[n] = 0;
+    if (getenv("NM_HOOK_DEBUG"))
+        fprintf(stderr, "TEXT x=%d y=%d fg=%d font=%d [%s]\n",
+                g_ref.curx, g_ref.cury, g_ref.fg, g_ref.font, buf);
+    gfx_draw_text(g_ref.curx, g_ref.cury, buf, (uint8_t)g_ref.fg,
+                  g_ref.font == 5 ? 5 : 8);
+    orig_vm_set_ax_dx(vm, 0, 0);
+}
+static void hook_clear(OrigVm *vm, void *u, uint32_t a)
+{
+    (void)u; (void)a;
+    if (g_ref.clear_count++ == 0) gfx_clear(0);
+    orig_vm_set_ax_dx(vm, 0, 0);
+}
+static void hook_fill_black(OrigVm *vm, void *u, uint32_t a)
+{
+    (void)u; (void)a;
+    int x1 = (int16_t)orig_vm_stack16(vm, 2);
+    int y1 = (int16_t)orig_vm_stack16(vm, 3);
+    int x2 = (int16_t)orig_vm_stack16(vm, 4);
+    int y2 = (int16_t)orig_vm_stack16(vm, 5);
+    gfx_fill_rect(x1, y1, x2, y2, 0);
+    orig_vm_set_ax_dx(vm, 0, 0);
+}
+static void hook_rect(OrigVm *vm, void *u, uint32_t a)
+{
+    (void)u; (void)a;
+    int x1 = (int16_t)orig_vm_stack16(vm, 2);
+    int y1 = (int16_t)orig_vm_stack16(vm, 3);
+    int x2 = (int16_t)orig_vm_stack16(vm, 4);
+    int y2 = (int16_t)orig_vm_stack16(vm, 5);
+    gfx_rect(x1, y1, x2, y2, (uint8_t)g_ref.bgi);
+    orig_vm_set_ax_dx(vm, 0, 0);
+}
+static void hook_line(OrigVm *vm, void *u, uint32_t a)
+{
+    (void)u; (void)a;
+    int x1 = (int16_t)orig_vm_stack16(vm, 2);
+    int y1 = (int16_t)orig_vm_stack16(vm, 3);
+    int x2 = (int16_t)orig_vm_stack16(vm, 4);
+    int y2 = (int16_t)orig_vm_stack16(vm, 5);
+    int dx = abs(x2 - x1), sx = x1 < x2 ? 1 : -1;
+    int dy = -abs(y2 - y1), sy = y1 < y2 ? 1 : -1;
+    int err = dx + dy;
+    for (;;) {
+        gfx_putpixel(x1, y1, (uint8_t)g_ref.bgi);
+        if (x1 == x2 && y1 == y2) break;
+        int e2 = 2 * err;
+        if (e2 >= dy) { err += dy; x1 += sx; }
+        if (e2 <= dx) { err += dx; y1 += sy; }
+    }
+    orig_vm_set_ax_dx(vm, 0, 0);
+}
+static void hook_pcx(OrigVm *vm, void *u, uint32_t a)
+{
+    (void)u; (void)a;
+    int id = (int)orig_vm_stack16(vm, 2);
+    if (getenv("NM_HOOK_DEBUG")) fprintf(stderr, "PCX id=%x sp=%x raw=%x,%x,%x,%x\n", id, orig_vm_get_sp(vm), orig_vm_stack16(vm,0),orig_vm_stack16(vm,1),orig_vm_stack16(vm,2),orig_vm_stack16(vm,3));
+    gfx_draw_pcx_full(id);
+    orig_vm_set_ax_dx(vm, 0, 0);
+}
+static void hook_noop(OrigVm *vm, void *u, uint32_t a)
+{
+    (void)u; (void)a;
+    orig_vm_set_ax_dx(vm, 0, 0);
+}
+static void hook_ret_neg1(OrigVm *vm, void *u, uint32_t a)
+{
+    (void)u; (void)a;
+    orig_vm_set_ax_dx(vm, 0xffff, 0xffff);
+}
+static void hook_waitkey(OrigVm *vm, void *u, uint32_t a)
+{
+    (void)u; (void)a;
+    /* Return ESC so one-shot screen routines terminate after drawing. */
+    orig_vm_set_ax_dx(vm, 0x1b, 0);
+}
+
+/* Reference generic Yes/No dialog used by hooked 0x1218:0xdef callers.
+   The original generic widget draws the two labels at table coords
+   {y_yes,x_yes,y_no,x_no} with the selected one inverse-video. */
+static void ref_yesno(OrigVm *vm, uint16_t ptr_off, uint16_t ptr_seg,
+                      int selected, int ret_key)
+{
+    uint32_t p = (uint32_t)ptr_seg * 16u + ptr_off;
+    int y1 = (int16_t)orig_vm_read16(vm, p);
+    int x1 = (int16_t)orig_vm_read16(vm, p + 2);
+    int y2 = (int16_t)orig_vm_read16(vm, p + 4);
+    int x2 = (int16_t)orig_vm_read16(vm, p + 6);
+    const char *yes = " Yes ", *no = " No ";
+    int w1 = (int)strlen(yes) * 8, w2 = (int)strlen(no) * 8;
+    if (selected == 1) {
+        gfx_fill_rect(x1 - 2, y1 - 1, x1 + w1 + 2, y1 + 8, 3);
+        gfx_draw_text(x1, y1, yes, 0, 8);
+    } else {
+        gfx_draw_text(x1, y1, yes, 3, 8);
+    }
+    if (selected == 2) {
+        gfx_fill_rect(x2 - 2, y2 - 1, x2 + w2 + 2, y2 + 8, 3);
+        gfx_draw_text(x2, y2, no, 0, 8);
+    } else {
+        gfx_draw_text(x2, y2, no, 3, 8);
+    }
+    orig_vm_set_ax_dx(vm, (uint16_t)ret_key, 0);
+}
+static void hook_yesno(OrigVm *vm, void *u, uint32_t a)
+{
+    (void)u; (void)a;
+    uint16_t off = orig_vm_stack16(vm, 2);
+    uint16_t seg = orig_vm_stack16(vm, 3);
+    int selected = orig_vm_stack16(vm, 4);
+    ref_yesno(vm, off, seg, selected, 'N');
+}
+
+static void patch_original_retf(OrigVm *vm, uint32_t addr)
+{
+    /* Only 0x1cff:8 (font) and 0x1d79:0xc/e3 clean their stack arguments. */
+    uint16_t imm = 0;
+    if (addr == 0x1cff8u || addr == 0x1d873u) imm = 2;
+    else if (addr == 0x1d79cu) imm = 4;
+    if (imm) {
+        uint8_t b[3] = { 0xca, (uint8_t)(imm & 0xff),
+                         (uint8_t)(imm >> 8) };
+        orig_vm_write(vm, addr, b, 3);
+    } else {
+        uint8_t cb = 0xcb;
+        orig_vm_write(vm, addr, &cb, 1);
+    }
+}
+
+static OrigVm *open_render_vm(void)
+{
+    OrigVm *vm = orig_vm_open(NM_ORIGINAL_EXE);
+    if (!vm) { fprintf(stderr, "cannot open original exe\n"); exit(2); }
+    /* Runtime globals expected by original UI code: VGA flag and fonts. */
+    orig_vm_ds_write8(vm, 0x61be, 1);
+    orig_vm_ds_write16(vm, 0x5aac, 1);
+    orig_vm_ds_write16(vm, 0x5ab0, 2);
+    orig_vm_add_hook(vm, 0x3685, 0x3685, hook_gotoxy, NULL);
+    orig_vm_add_hook(vm, 0x36e0, 0x36e0, hook_getmaxx, NULL);
+    orig_vm_add_hook(vm, 0x36ef, 0x36ef, hook_getmaxy, NULL);
+    orig_vm_add_hook(vm, 0xaf30, 0xaf30, hook_lineheight, NULL);
+    orig_vm_add_hook(vm, 0xb404, 0xb404, hook_textwidth, NULL);
+    orig_vm_add_hook(vm, 0x1cff8, 0x1cff8, hook_setfont, NULL);
+    orig_vm_add_hook(vm, 0x1d79c, 0x1d79c, hook_settextcolor, NULL);
+    orig_vm_add_hook(vm, 0x1d873, 0x1d873, hook_setstyle, NULL);
+    orig_vm_add_hook(vm, 0x43c1, 0x43c1, hook_setcolor, NULL);
+    orig_vm_add_hook(vm, 0x1398f, 0x1398f, hook_drawtext, NULL);
+    orig_vm_add_hook(vm, 0xa809, 0xa809, hook_clear, NULL);
+    orig_vm_add_hook(vm, 0xa82b, 0xa82b, hook_fill_black, NULL);
+    orig_vm_add_hook(vm, 0xa89e, 0xa89e, hook_rect, NULL);
+    orig_vm_add_hook(vm, 0x4234, 0x4234, hook_line, NULL);
+    orig_vm_add_hook(vm, 0x12e80, 0x12e80, hook_pcx, NULL);
+    orig_vm_add_hook(vm, 0xb416, 0xb416, hook_ret_neg1, NULL);
+    orig_vm_add_hook(vm, 0xb060, 0xb060, hook_noop, NULL);
+    orig_vm_add_hook(vm, 0xb389, 0xb389, hook_waitkey, NULL);
+    orig_vm_add_hook(vm, 0x12f6f, 0x12f6f, hook_yesno, NULL);
+    /* scheduler/sound/wipe boundaries */
+    orig_vm_add_hook(vm, 0x10d2b, 0x10d2b, hook_noop, NULL);
+    orig_vm_add_hook(vm, 0x10d20, 0x10d20, hook_noop, NULL);
+    orig_vm_add_hook(vm, 0x12b1f, 0x12b1f, hook_noop, NULL);
+    orig_vm_add_hook(vm, 0x1220d, 0x1220d, hook_noop, NULL);
+    orig_vm_add_hook(vm, 0x166cf, 0x166cf, hook_noop, NULL);
+    orig_vm_add_hook(vm, 0x167fb, 0x167fb, hook_noop, NULL);
+    orig_vm_add_hook(vm, 0x16c2d, 0x16c2d, hook_noop, NULL);
+    static const uint32_t hooked[] = {
+        0x3685, 0x36e0, 0x36ef, 0xaf30, 0xb404, 0x1cff8, 0x1d79c,
+        0x1d873, 0x43c1, 0x1398f, 0xa809, 0xa82b, 0xa89e, 0x4234,
+        0x12e80, 0xb416, 0xb060, 0xb389, 0x12f6f, 0x10d2b, 0x10d20,
+        0x12b1f, 0x1220d, 0x166cf, 0x167fb, 0x16c2d
+    };
+    for (size_t i = 0; i < sizeof(hooked) / sizeof(hooked[0]); i++)
+        patch_original_retf(vm, hooked[i]);
+    memset(&g_ref, 0, sizeof(g_ref));
+    g_ref.font = 8;
+    g_ref.fg = 3; g_ref.bgi = 3;
+    return vm;
+}
+
+static void save_ref(void)
+{
+    memcpy(g_ref_fb, g_fb, sizeof(g_fb));
+    memcpy(g_ref_pal, g_pal, sizeof(g_pal));
+}
+
+static void compare_screen(const char *what)
+{
+    g_checks++;
+    if (memcmp(g_fb, g_ref_fb, sizeof(g_fb)) != 0) {
+        int diff = 0, fx = 0, fy = 0, minx = SCREEN_W, maxx = -1, miny = SCREEN_H, maxy = -1;
+        for (int i = 0; i < SCREEN_W * SCREEN_H; i++)
+            if (g_fb[i] != g_ref_fb[i]) {
+                int x = i % SCREEN_W, y = i / SCREEN_W;
+                if (!diff) { fx = x; fy = y; }
+                if (x < minx) minx = x; if (x > maxx) maxx = x;
+                if (y < miny) miny = y; if (y > maxy) maxy = y;
+                diff++;
+            }
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] %s pixels differ: %d, first (%d,%d) C=%d ref=%d bbox (%d,%d)-(%d,%d)\n",
+                g_case, what, diff, fx, fy, g_fb[fy * SCREEN_W + fx],
+                g_ref_fb[fy * SCREEN_W + fx], minx, miny, maxx, maxy);
+        if (getenv("NM_DUMP_DIFF")) {
+            for (int y = miny; y <= maxy && y < miny + 40; y++) {
+                int cd=0, rd=0, fnz=320;
+                for (int x=0; x<SCREEN_W; x++) {
+                    if (g_fb[y*SCREEN_W+x]) cd++;
+                    if (g_ref_fb[y*SCREEN_W+x]) rd++;
+                    if (fnz==320 && (g_fb[y*SCREEN_W+x] || g_ref_fb[y*SCREEN_W+x])) fnz=x;
+                }
+                fprintf(stderr, "row %d nz C=%d ref=%d first=%d\n", y, cd, rd, fnz);
+            }
+        }
+    }
+    if (memcmp(g_pal, g_ref_pal, sizeof(g_pal)) != 0) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] %s palette differs\n", g_case, what);
+    }
+}
+
+static void init_ui_palette(void)
+{
+    const NmPcx *menu = nm_get_pcx(0x1779);
+    if (menu) memcpy(g_pal, menu->palette, 768);
+}
+
+static void test_textbox_oracle(void)
+{
+    g_case = "ui_textbox_oracle";
+    struct TCase {
+        int flags, top, fg, bg, color;
+        const char *text;
+    } cases[] = {
+        { 0x140, 0x0fff, 0, 0, 0, "Press a key for Muncher Menu" },
+        { 0x48, 0, 3, 0, 3, "Options" },
+        { 0x04, 172, 3, 0, 3, "Use Arrows to move, then press Enter.\nEscape: Main Menu\n" },
+        { 0xc3, 0, 3, 0, 3, "\n\nDo you really want to quit?\n\n\n" },
+        { 0x00, 28, 3, 0, 3, "Line one\nLine two\n\nLine four" },
+        { 0x10, 40, 3, 0, 3, "left margin\nsecond" },
+        { 0xc0, 12, 3, 0, 3, "centered\nvertically" },
+    };
+    for (size_t ci = 0; ci < sizeof(cases) / sizeof(cases[0]); ci++) {
+        OrigVm *vm = open_render_vm();
+        const uint32_t desc_lin = 0x60000, str_lin = 0x60100;
+        uint8_t desc[12] = {0};
+        desc[0] = cases[ci].flags & 0xff;
+        desc[1] = (cases[ci].flags >> 8) & 0xff;
+        desc[2] = cases[ci].top & 0xff;
+        desc[3] = (cases[ci].top >> 8) & 0xff;
+        desc[4] = cases[ci].fg & 0xff;
+        desc[6] = cases[ci].bg & 0xff;
+        desc[8] = 0x20;
+        desc[10] = cases[ci].color & 0xff;
+        orig_vm_write(vm, desc_lin, desc, sizeof(desc));
+        orig_vm_write(vm, str_lin, cases[ci].text,
+                      strlen(cases[ci].text) + 1);
+        init_ui_palette();
+        gfx_clear(0);
+        uint16_t args[4] = {
+            (uint16_t)(desc_lin & 0xf), (uint16_t)(desc_lin >> 4),
+            (uint16_t)(str_lin & 0xf), (uint16_t)(str_lin >> 4)
+        };
+        /* Call using arbitrary segment:offset for far data pointers; the
+           function itself is entered at original 0xa7e:0x415. */
+        if (orig_vm_call(vm, 0x0a7eu, 0x0415u, args, 4, NULL, NULL) != 0) {
+            g_failures++;
+            fprintf(stderr, "FAIL [ui_textbox_oracle] case %zu VM call failed\n", ci);
+            orig_vm_close(vm);
+            continue;
+        }
+        save_ref();
+        orig_vm_close(vm);
+
+        init_ui_palette();
+        gfx_clear(0);
+        draw_text_box(cases[ci].flags, cases[ci].top,
+                      (uint8_t)cases[ci].fg, (uint8_t)cases[ci].bg,
+                      (uint8_t)cases[ci].color, cases[ci].text);
+        char label[64];
+        snprintf(label, sizeof(label), "textbox case %zu", ci);
+        compare_screen(label);
+    }
+}
+
+static void test_title_oracle(void)
+{
+    g_case = "ui_title_oracle";
+    OrigVm *vm = open_render_vm();
+    init_ui_palette();
+    gfx_clear(0);
+    uint16_t act_args[1] = { 1 };
+    if (orig_vm_call(vm, 0x1218u, 0x06b1u, act_args, 1, NULL, NULL) != 0) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] VM action1 failed\n", g_case);
+    }
+    save_ref();
+    orig_vm_close(vm);
+
+    cfg_set_defaults();
+    ui_init();
+    g_state = ST_TITLE;
+    g_ui_wipe_mode = 0;
+    gfx_transition_cancel();
+    init_ui_palette();
+    gfx_clear(0);
+    draw_title();
+    compare_screen("title screen");
+}
+
+static void test_erase_all_oracle(void)
+{
+    g_case = "ui_erase_all_oracle";
+    OrigVm *vm = open_render_vm();
+    init_ui_palette();
+    gfx_clear(0);
+    if (orig_vm_call(vm, 0x141eu, 0x0d22u, NULL, 0, NULL, NULL) != 0) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] VM erase-all failed\n", g_case);
+    }
+    save_ref();
+    orig_vm_close(vm);
+
+    cfg_set_defaults();
+    ui_init();
+    ui_enter_option_erase();
+    g_erase_target = 99;
+    g_erase_all_yes = 0;
+    init_ui_palette();
+    gfx_clear(0);
+    draw_option_erase();
+    compare_screen("erase-all confirmation");
+}
+
+static void test_play_again_oracle(void)
+{
+    g_case = "ui_play_again_oracle";
+    OrigVm *vm = open_render_vm();
+    orig_vm_ds_write16(vm, 0x6042, 3); /* Equality mode name */
+    init_ui_palette();
+    gfx_clear(0);
+    if (orig_vm_call(vm, 0x0c5bu, 0x01a9u, NULL, 0, NULL, NULL) != 0) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] VM play-again failed\n", g_case);
+    }
+    save_ref();
+    orig_vm_close(vm);
+
+    cfg_set_defaults();
+    ui_init();
+    g_game.selected_mode = 3;
+    g_prompt_return = 0; /* original initial selection is Yes (1) */
+    init_ui_palette();
+    gfx_clear(0);
+    draw_play_again();
+    compare_screen("play again prompt");
+}
+
+int main(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    test_textbox_oracle();
+    test_title_oracle();
+    test_erase_all_oracle();
+    test_play_again_oracle();
+    if (g_failures) {
+        fprintf(stderr, "%d/%d checks failed\n", g_failures, g_checks);
+        return 1;
+    }
+    printf("ui render tests ok: %d original-vs-C screen checks matched\n",
+           g_checks);
+    return 0;
+}

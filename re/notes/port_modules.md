@@ -628,3 +628,15 @@ Further screen-action and dialog parity fixes:
   `0xa7e:0x906` bottom prompt; max-multiplier dialog uses the original
   title/labels/coordinates and two-stage accept/cancel workflow texts.
 
+Added an original-vs-C UI pixel oracle (`tests/test_ui_render.c`, CTest
+`nm_ui_render_tests`) that runs original UI drawing paths under Unicorn with
+low-level graphics primitives intercepted and replayed into the framebuffer.
+It initially verifies the generic text box (seven flag/top/alignment cases),
+title action, Erase-ALL confirmation and play-again prompt pixel-for-pixel.
+This exposed and fixed:
+* Non-centred text-box lines always start at x=0 (the original `0xade8` flag
+  test is dead against an immediate zero; bit `0x10` never left-margins).
+* Play-again prompt centring uses `164 - width/2` from `0x1056:0xc`.
+* Erase-ALL footer text uses the original `DS:0x256c` string without a trailing
+  newline, so the bottom box height/top and line positions match `0xa7e:0x658`.
+

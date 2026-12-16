@@ -38,5 +38,18 @@ void orig_vm_patch(OrigVm *vm, uint32_t linear, const uint8_t *bytes,
                    size_t len);
 void orig_vm_patch_retf(OrigVm *vm, uint16_t seg, uint16_t off);
 
+/* Code hooks for low-level primitive interception (e.g. UI draw logging). */
+typedef void (*OrigVmCodeHook)(OrigVm *vm, void *user, uint32_t addr);
+void orig_vm_add_hook(OrigVm *vm, uint32_t begin, uint32_t end,
+                      OrigVmCodeHook fn, void *user);
+
+/* Stack/register access from inside a hook. */
+uint16_t orig_vm_stack16(OrigVm *vm, int word_index_from_sp);
+uint16_t orig_vm_get_sp(OrigVm *vm);
+uint16_t orig_vm_get_ss(OrigVm *vm);
+void orig_vm_hook_return_far(OrigVm *vm, uint16_t ax, uint16_t dx);
+void orig_vm_set_ax_dx(OrigVm *vm, uint16_t ax, uint16_t dx);
+void orig_vm_hook_return_far_cleanup(OrigVm *vm, uint16_t ax, uint16_t dx,
+                                     uint16_t argbytes);
 
 #endif

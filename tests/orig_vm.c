@@ -19,6 +19,85 @@ struct OrigVm {
     uint32_t load_size;
 };
 
+typedef struct {
+    OrigVm *vm;
+    OrigVmCodeHook fn;
+    void *user;
+} OrigHookCtx;
+
+static void orig_hook_bridge(uc_engine *uc, uint64_t address, uint32_t size,
+                             void *user_data)
+{
+    (void)uc; (void)size;
+    OrigHookCtx *ctx = (OrigHookCtx *)user_data;
+    if (getenv("NM_HOOK_DEBUG"))
+        fprintf(stderr, "HOOK %05x\n", (unsigned)address);
+    ctx->fn(ctx->vm, ctx->user, (uint32_t)address);
+}
+
+void orig_vm_add_hook(OrigVm *vm, uint32_t begin, uint32_t end,
+                      OrigVmCodeHook fn, void *user)
+{
+    OrigHookCtx *ctx = malloc(sizeof(*ctx));
+    if (!ctx) abort();
+    ctx->vm = vm;
+    ctx->fn = fn;
+    ctx->user = user;
+    uc_hook hh;
+    uc_err err = uc_hook_add(vm->uc, &hh, UC_HOOK_CODE, orig_hook_bridge,
+                             ctx, begin, end);
+    if (err != UC_ERR_OK) {
+        fprintf(stderr, "orig_vm: uc_hook_add failed: %s\n", uc_strerror(err));
+        abort();
+    }
+}
+
+uint16_t orig_vm_get_sp(OrigVm *vm)
+{
+    uint16_t v = 0;
+    uc_reg_read(vm->uc, UC_X86_REG_SP, &v);
+    return v;
+}
+
+uint16_t orig_vm_get_ss(OrigVm *vm)
+{
+    uint16_t v = 0;
+    uc_reg_read(vm->uc, UC_X86_REG_SS, &v);
+    return v;
+}
+
+uint16_t orig_vm_stack16(OrigVm *vm, int word_index_from_sp)
+{
+    uint32_t addr = (uint32_t)orig_vm_get_ss(vm) * 16u +
+                    (uint32_t)(uint16_t)(orig_vm_get_sp(vm) +
+                                         (uint16_t)(word_index_from_sp * 2));
+    return orig_vm_read16(vm, addr);
+}
+
+void orig_vm_hook_return_far_cleanup(OrigVm *vm, uint16_t ax, uint16_t dx,
+                                     uint16_t argbytes)
+{
+    uint16_t ip = orig_vm_stack16(vm, 0);
+    uint16_t cs = orig_vm_stack16(vm, 1);
+    uint16_t sp = (uint16_t)(orig_vm_get_sp(vm) + 4u + argbytes);
+    uc_reg_write(vm->uc, UC_X86_REG_AX, &ax);
+    uc_reg_write(vm->uc, UC_X86_REG_DX, &dx);
+    uc_reg_write(vm->uc, UC_X86_REG_SP, &sp);
+    uc_reg_write(vm->uc, UC_X86_REG_IP, &ip);
+    uc_reg_write(vm->uc, UC_X86_REG_CS, &cs);
+}
+
+void orig_vm_hook_return_far(OrigVm *vm, uint16_t ax, uint16_t dx)
+{
+    orig_vm_hook_return_far_cleanup(vm, ax, dx, 0);
+}
+
+void orig_vm_set_ax_dx(OrigVm *vm, uint16_t ax, uint16_t dx)
+{
+    uc_reg_write(vm->uc, UC_X86_REG_AX, &ax);
+    uc_reg_write(vm->uc, UC_X86_REG_DX, &dx);
+}
+
 static uint32_t ds_linear(uint16_t off)
 {
     return ORIG_DGROUP_LINEAR + (uint32_t)off;
