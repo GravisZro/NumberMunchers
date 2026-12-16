@@ -1193,9 +1193,9 @@ static void draw_name_entry(void) {
     gfx_fill_rect(50, 96, 268, 115, 0);
     gfx_rect(50, 96, 268, 115, ui_fg());
     gfx_draw_text(55, 101, g_name_input, ui_fg(), 8);
-    /* text cursor at the next 8-pixel cell */
-    gfx_fill_rect(55 + g_name_len * 8, 101,
-                  62 + g_name_len * 8, 108, ui_fg());
+    /* Original input cursor is the 3-row underline at box top +13. */
+    int ncx = 55 + g_name_len * 8;
+    gfx_fill_rect(ncx, 96 + 13, ncx + 8, 96 + 15, ui_fg());
 }
 
 static void name_entry_commit(void) {

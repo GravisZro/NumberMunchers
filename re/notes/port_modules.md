@@ -676,3 +676,10 @@ execute the original `0x13c8:0x262` text input routine end-to-end up to its
   cursor; range/maxmult dialogs match byte-for-byte with the original input
   routine's initial render.
 
+Added Hall of Fame name-entry pixel-oracle coverage for all three message kinds
+(ordinary, best-score, perfect) running original `0xc8d3` through the shared
+text-input/cursor path.  The name field's underline cursor now uses the
+original 3-row geometry at (x, box_top+13)-(x+8, box_top+15), matching the
+original `0x13c8:0x262`/`0x13d6e` input rendering; text/layout matched for all
+three headers.
+

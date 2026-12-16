@@ -1131,6 +1131,41 @@ static void test_password_editor_oracle(void)
     compare_screen("password editor");
 }
 
+static void test_name_entry_oracle(void)
+{
+    for (int kind = 1; kind <= 3; kind++) {
+        g_case = "ui_name_entry_oracle";
+        OrigVm *vm = open_render_vm();
+        init_ui_palette();
+        gfx_clear(0);
+        g_capture_requested = 1;
+        g_captured = 0;
+        uint16_t args[3] = { (uint16_t)kind, 0x0000, 0x6000 };
+        if (orig_vm_call(vm, 0x0c5bu, 0x0323u, args, 3, NULL, NULL) != 0) {
+            g_failures++;
+            fprintf(stderr, "FAIL [%s] VM name entry failed\n", g_case);
+        }
+        g_capture_requested = 0;
+        if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture\n", g_case); }
+        memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
+        memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
+        orig_vm_close(vm);
+
+        cfg_set_defaults();
+        ui_init();
+        g_game.selected_mode = 0;
+        g_name_msg_kind = kind;
+        g_name_input[0] = 0;
+        g_name_len = 0;
+        init_ui_palette();
+        gfx_clear(0);
+        draw_name_entry();
+        compare_screen(kind == 1 ? "Hall of Fame name entry" :
+                       kind == 2 ? "Hall of Fame best-score name entry" :
+                                   "Hall of Fame perfect name entry");
+    }
+}
+
 int main(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -1152,6 +1187,7 @@ int main(int argc, char **argv)
     test_content_help_oracle();
     test_password_prompt_oracle();
     test_password_editor_oracle();
+    test_name_entry_oracle();
     if (g_failures) {
         fprintf(stderr, "%d/%d checks failed\n", g_failures, g_checks);
         return 1;
