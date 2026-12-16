@@ -21,6 +21,8 @@ static const char *g_case = "init";
 static int t_joy_present;
 static int t_joy_x, t_joy_y;
 static int t_joy_buttons[4];
+static int g_orig_joy_present;
+static int g_orig_joy_x = 512, g_orig_joy_y = 512;
 int nm_joy_present(void) { return t_joy_present; }
 void nm_joy_axes(int *x, int *y) { if (x) *x = t_joy_x; if (y) *y = t_joy_y; }
 int nm_joy_button(int b) { return (b >= 0 && b < 4) ? t_joy_buttons[b] : 0; }
@@ -221,6 +223,24 @@ static void hook_ret_neg1(OrigVm *vm, void *u, uint32_t a)
 {
     (void)u; (void)a;
     orig_vm_set_ax_dx(vm, 0xffff, 0xffff);
+}
+static void hook_joy_present(OrigVm *vm, void *u, uint32_t a)
+{
+    (void)u; (void)a;
+    orig_vm_set_ax_dx(vm, (uint16_t)(g_orig_joy_present ? 1 : 0), 0);
+}
+static void hook_joy_axis(OrigVm *vm, void *u, uint32_t a)
+{
+    (void)u; (void)a;
+    int axis = orig_vm_stack16(vm, 2);
+    orig_vm_set_ax_dx(vm, (uint16_t)(axis ? g_orig_joy_y : g_orig_joy_x), 0);
+}
+static void hook_joy_button(OrigVm *vm, void *u, uint32_t a)
+{
+    (void)u; (void)a;
+    int b = orig_vm_stack16(vm, 2);
+    int v = (b >= 0 && b < 4) ? t_joy_buttons[b] : 0;
+    orig_vm_set_ax_dx(vm, (uint16_t)(v ? 0x10 : 0), 0);
 }
 static int g_capture_requested;
 static int g_captured;
@@ -443,6 +463,9 @@ static OrigVm *open_render_vm(void)
     orig_vm_add_hook(vm, 0x13a6a, 0x13a6a, hook_noop, NULL);
     orig_vm_add_hook(vm, 0x1f41e, 0x1f41e, hook_font_draw, NULL);
     orig_vm_add_hook(vm, 0x13d6e, 0x13d6e, hook_cursor, NULL);
+    orig_vm_add_hook(vm, 0x13244, 0x13244, hook_joy_present, NULL);
+    orig_vm_add_hook(vm, 0x131f2, 0x131f2, hook_joy_axis, NULL);
+    orig_vm_add_hook(vm, 0x131cb, 0x131cb, hook_joy_button, NULL);
     orig_vm_add_hook(vm, 0x3870, 0x3870, hook_noop, NULL);
     if (getenv("NM_TRACE")) {
         orig_vm_add_hook(vm, 0xe000, 0xeaff, hook_trace, NULL);
@@ -468,7 +491,8 @@ static OrigVm *open_render_vm(void)
         0x1d873, 0x43c1, 0x1398f, 0xa809, 0xa82b, 0xa89e, 0x4234,
         0x12e80, 0xb416, 0xb060, 0xb389, 0x12f6f, 0x10d2b, 0x10d20,
         0x12b1f, 0x1220d, 0x166cf, 0x167fb, 0x16c2d, 0xb125, 0xb2e4,
-        0xbe9a, 0x13a6a, 0x13d6e, 0x3870, 0xa7eb, 0x1f41e
+        0xbe9a, 0x13a6a, 0x13d6e, 0x3870, 0xa7eb, 0x1f41e,
+        0x13244, 0x131f2, 0x131cb
     };
     for (size_t i = 0; i < sizeof(hooked) / sizeof(hooked[0]); i++)
         patch_original_retf(vm, hooked[i]);
@@ -1166,6 +1190,40 @@ static void test_name_entry_oracle(void)
     }
 }
 
+static void test_calibration_oracle(void)
+{
+    for (int present = 0; present <= 1; present++) {
+        g_case = present ? "ui_calibrate_present_oracle" :
+                           "ui_calibrate_attach_oracle";
+        OrigVm *vm = open_render_vm();
+        g_orig_joy_present = present;
+        g_orig_joy_x = 512; g_orig_joy_y = 512;
+        init_ui_palette();
+        gfx_clear(0);
+        g_capture_requested = 1;
+        g_captured = 0;
+        if (orig_vm_call(vm, 0x1305u, 0x000du, NULL, 0, NULL, NULL) != 0) {
+            g_failures++;
+            fprintf(stderr, "FAIL [%s] VM calibration failed\n", g_case);
+        }
+        g_capture_requested = 0;
+        if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture\n", g_case); }
+        memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
+        memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
+        orig_vm_close(vm);
+
+        cfg_set_defaults();
+        t_joy_present = present;
+        ui_init();
+        ui_enter_option_calibrate();
+        init_ui_palette();
+        gfx_clear(0);
+        draw_option_calibrate();
+        compare_screen(present ? "calibration step 0" :
+                                 "calibration attach prompt");
+    }
+}
+
 int main(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -1188,6 +1246,7 @@ int main(int argc, char **argv)
     test_password_prompt_oracle();
     test_password_editor_oracle();
     test_name_entry_oracle();
+    test_calibration_oracle();
     if (g_failures) {
         fprintf(stderr, "%d/%d checks failed\n", g_failures, g_checks);
         return 1;

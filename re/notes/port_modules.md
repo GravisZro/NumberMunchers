@@ -683,3 +683,8 @@ original 3-row geometry at (x, box_top+13)-(x+8, box_top+15), matching the
 original `0x13c8:0x262`/`0x13d6e` input rendering; text/layout matched for all
 three headers.
 
+Added calibration pixel-oracle coverage for the no-joystick attach prompt and
+the present/step-0 center prompt, executing original `0x1305d` with joystick
+I/O hooks (`0x13244`/`0x131f2`/`0x131cb`) and capturing at the original modal
+wait. Both screens match the reconstructed `draw_option_calibrate` layout.
+
