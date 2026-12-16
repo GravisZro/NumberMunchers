@@ -50,6 +50,10 @@ static int g_cal_x_low, g_cal_x_high, g_cal_y_low, g_cal_y_high;
 static int g_joy_hold_key, g_joy_hold_ticks;
 static double g_ui_trans_accum = 0.0;
 static AppState g_last_draw_state = (AppState)-1;
+/* Original UI screen wipes: 0=none, 1=title (black centre-out via 0x1220d),
+   2=Hall phase 1 (cyan edge-in via 0x12b1f), 3=Hall phase 2 (black centre-out). */
+static int g_ui_wipe_mode;
+static int g_ui_wipe_fresh;
 /* Set Content working copy/dialog state (0x1489c / 0x141e4 / 0x15228). */
 static uint8_t g_content_backup[CFG_SIZE];
 static int g_content_dialog;      /* 0=table, 1=range, 2=maxmult, 3=other ops, 4=help */
@@ -260,6 +264,14 @@ void ui_enter_title(void) {
     g_state = ST_TITLE;
     g_attract_idle = 0.0;
     g_version_timer = 0.0;
+    /* Action 1 setup at 0x1289d calls 0x1220d: wipe previous screen to the
+       17a5 palette index 0 (black) from the centre outward before drawing the
+       title PCX/palette. */
+    if (g_last_draw_state != (AppState)-1) {
+        g_ui_wipe_mode = 1;
+        g_ui_wipe_fresh = 1;
+        gfx_transition_begin_solid(0, 1, 10);
+    }
 }
 
 void ui_enter_menu(void) {
@@ -274,11 +286,24 @@ void ui_update(double dt) {
     if (g_state == ST_OPT_CALIBRATE && g_cal_step == 0 && nm_joy_present())
         g_cal_step = 1;
     if (g_state != ST_GAME) {
-        if (dt > 0.0) g_ui_trans_accum += dt * 60.0;
-        if (g_ui_trans_accum >= 1.0) {
-            int t = (int)g_ui_trans_accum;
-            g_ui_trans_accum -= t;
-            gfx_transition_advance_ticks(t);
+        if (g_ui_wipe_mode && g_ui_wipe_fresh) {
+            g_ui_wipe_fresh = 0;
+        } else {
+            if (dt > 0.0) g_ui_trans_accum += dt * 60.0;
+            if (g_ui_trans_accum >= 1.0) {
+                int t = (int)g_ui_trans_accum;
+                g_ui_trans_accum -= t;
+                gfx_transition_advance_ticks(t);
+            }
+            if (g_ui_wipe_mode && !gfx_transition_active()) {
+                if (g_ui_wipe_mode == 2) {
+                    g_ui_wipe_mode = 3;
+                    g_ui_wipe_fresh = 1;
+                    gfx_transition_begin_solid(0, 1, 10);
+                } else {
+                    g_ui_wipe_mode = 0;
+                }
+            }
         }
     }
     if (g_state == ST_VERSION) {
@@ -295,7 +320,7 @@ void ui_update(double dt) {
         if (dt > 0.0) g_version_timer += dt;
         if (g_version_timer >= 300.0 / ORIGINAL_TICKS_PER_SECOND) {
             g_version_timer = 0.0;
-            g_state = ST_TITLE;
+            ui_enter_title();
         }
         return;
     }
@@ -327,6 +352,14 @@ void ui_enter_hof_select(void) {
 }
 
 void ui_enter_hall(int mode, int wait_space) {
+    /* Action 3 setup at 0x12927: 0x12b1f wipes to 17a3 cyan from the edges
+       inward, then 0x1220d wipes to 17a5 index 0 from the centre outward
+       before 0x12478 draws the Hall screen. */
+    if (g_last_draw_state != (AppState)-1) {
+        g_ui_wipe_mode = 2;
+        g_ui_wipe_fresh = 1;
+        gfx_transition_begin_solid(11, 2, 10);
+    }
     g_hof_sel = mode;
     g_hall_wait_space = wait_space;
     g_state = ST_HALL;
@@ -980,15 +1013,26 @@ void game_finish_to_ui(void) {
 }
 
 void ui_draw(void) {
-    if (g_last_draw_state != (AppState)-1 && g_last_draw_state != g_state &&
-        g_last_draw_state != ST_VERSION && g_state != ST_VERSION &&
-        g_last_draw_state != ST_GAME && g_state != ST_GAME) {
-        gfx_transition_begin_live(2, 10);
+    if (g_ui_wipe_mode && g_state != ST_TITLE && g_state != ST_HALL) {
+        g_ui_wipe_mode = 0;
+        gfx_transition_cancel();
     }
     if (g_state != ST_TITLE && g_state != ST_MENU && g_state != ST_HALL &&
         g_state != ST_GAME) {
         const NmPcx *menu = nm_get_pcx(0x1779);
         if (menu) memcpy(g_pal, menu->palette, 768);
+    }
+    if (g_ui_wipe_mode) {
+        /* Original blocking wipes cover the previous screen before the new
+           title/Hall artwork and palette are drawn.  The solid wipe overlay
+           starts from its saved previous-screen snapshot. */
+        gfx_transition_apply();
+        g_last_draw_state = g_state;
+        if (g_cfg_save_error) {
+            draw_text_box(0x40, 70, 3, 0, 3,
+                "Configuration file error.\n\nCould not save nm.cfg.\n\nPress a key.");
+        }
+        return;
     }
     switch (g_state) {
     case ST_VERSION: draw_version(); break;

@@ -453,9 +453,13 @@ Transition integration now uses the real two-phase screen actions:
   white palette entry 0, centre-out white wipe (resource `0x17a5`), 10 ms
   pre-music delay and scene play in the original order.  `game_draw` applies
   the transition overlay on top of the scene/board draw.
-* UI screen changes still use the live wipe helper; the exact UI action
-  call sites (0x1220d wipe-to-black and 0x12b1f wipe-to-cyan) remain separate
-  from the generic state-change overlay.
+* The previous generic live wipe on every UI state change was removed.
+  UI wipes now follow the original action call sites: title setup
+  (0x1289d -> 0x1220d) runs the black centre-out wipe over the version screen
+  before drawing the title PCX/palette, and Hall setup (0x12927) runs
+  0x12b1f's cyan edge-in wipe followed by 0x1220d's black centre-out wipe
+  before drawing the Hall screen.  Other UI screens draw directly as in the
+  original.
 
 `tests/test_effects.c` (CTest target `nm_effects_tests`) executes the original
 effect engine under Unicorn with stubbed image-descriptor lookups, int 10h
