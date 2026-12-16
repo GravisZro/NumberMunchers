@@ -661,3 +661,18 @@ the Set Content table, all four Set Content dialogs, and Help pages.  Fixes:
 * Content footer strings and max-multiplier/operations/help boxes now match
   the original `0xa7e:658`/`0xa7e:0x906` text-box calls.
 
+Added password prompt/editor pixel-oracle coverage and extended the harness to
+execute the original `0x13c8:0x262` text input routine end-to-end up to its
+`0x13d6e` cursor wait (with `0x1f3d:0x4e` font drawing replayed).  Fixes:
+* Password prompt uses the original centered 10-char field at (110,80)-(208,99)
+  with inner text at (115,85), underline cursor at y=93..95, and the hint drawn
+  as centered MECC5X8 text at y=120 (matching `0xa7e:0x2e3` and
+  `0xafbb`/`0x658`).
+* Password editor uses the original password field text at y=55 with cursor at
+  y=63..65, and displays the existing hint copy (`DS:0xe2b` from options setup
+  `0xec8f`) in MECC5X8 at (6,100).
+* Content range/maxmult/password input fields now include the original 3-row
+  underline cursor at box top +13 and removed the non-original static block
+  cursor; range/maxmult dialogs match byte-for-byte with the original input
+  routine's initial render.
+

@@ -310,6 +310,7 @@ static void patch_original_retf(OrigVm *vm, uint32_t addr)
     uint16_t imm = 0;
     if (addr == 0x1cff8u || addr == 0x1d873u) imm = 2;
     else if (addr == 0x1d79cu) imm = 4;
+    else if (addr == 0x1f41eu) imm = 8;
     if (imm) {
         uint8_t b[3] = { 0xca, (uint8_t)(imm & 0xff),
                          (uint8_t)(imm >> 8) };
@@ -346,14 +347,51 @@ static void hook_highlight_rect(OrigVm *vm, void *u, uint32_t a)
     orig_vm_set_ax_dx(vm, 0, 0);
 }
 
-static void hook_input_key(OrigVm *vm, void *u, uint32_t a)
+static void hook_font_draw(OrigVm *vm, void *u, uint32_t a)
 {
     (void)u; (void)a;
+    int c1 = (int16_t)orig_vm_stack16(vm, 2);
+    int c2 = (int16_t)orig_vm_stack16(vm, 3);
+    uint16_t off = orig_vm_stack16(vm, 4);
+    uint16_t seg = orig_vm_stack16(vm, 5);
+    char buf[512];
+    int n = 0;
+    uint32_t p = (uint32_t)seg * 16u + off;
+    for (; n < (int)sizeof(buf) - 1; n++) {
+        uint8_t c = orig_vm_read8(vm, p + (uint32_t)n);
+        if (!c) break;
+        buf[n] = (char)c;
+    }
+    buf[n] = 0;
+    if (getenv("NM_HOOK_DEBUG"))
+        fprintf(stderr, "FONTDRAW c1=%d c2=%d font=%d [%s]\n",
+                c1, c2, g_ref.font, buf);
+    /* 0x1f3d:0x4e gets [bp+6] = y+fontheight (draws top at y) and
+       [bp+8] = x. */
+    gfx_draw_text(c2, c1 - 8, buf, (uint8_t)g_ref.fg,
+                  g_ref.font == 5 ? 5 : 8);
+    orig_vm_set_ax_dx(vm, 0, 0);
+}
+
+static void hook_cursor(OrigVm *vm, void *u, uint32_t a)
+{
+    (void)u; (void)a;
+    int x = (int16_t)orig_vm_stack16(vm, 2);
+    int y = (int16_t)orig_vm_stack16(vm, 3);
+    int w = (int16_t)orig_vm_stack16(vm, 4);
+    int h = (int16_t)orig_vm_stack16(vm, 5);
+    if (getenv("NM_HOOK_DEBUG"))
+        fprintf(stderr, "CURSOR x=%d y=%d w=%d h=%d\n", x, y, w, h);
+    for (int yy = y; yy <= y + h; yy++)
+        for (int xx = x; xx <= x + w; xx++)
+            if ((unsigned)xx < SCREEN_W && (unsigned)yy < SCREEN_H)
+                g_fb[yy * SCREEN_W + xx] ^= 3;
     if (g_capture_requested && !g_captured) {
         memcpy(g_cap_fb, g_fb, sizeof(g_fb));
         memcpy(g_cap_pal, g_pal, sizeof(g_pal));
         g_captured = 1;
     }
+    /* ESC so the input editor exits after its initial render. */
     orig_vm_set_ax_dx(vm, 0x1b, 0);
 }
 
@@ -403,7 +441,8 @@ static OrigVm *open_render_vm(void)
     orig_vm_add_hook(vm, 0xb2e4, 0xb2e4, hook_highlight_rect, NULL);
     orig_vm_add_hook(vm, 0xbe9a, 0xbe9a, hook_noop, NULL);
     orig_vm_add_hook(vm, 0x13a6a, 0x13a6a, hook_noop, NULL);
-    orig_vm_add_hook(vm, 0x13ee2, 0x13ee2, hook_input_key, NULL);
+    orig_vm_add_hook(vm, 0x1f41e, 0x1f41e, hook_font_draw, NULL);
+    orig_vm_add_hook(vm, 0x13d6e, 0x13d6e, hook_cursor, NULL);
     orig_vm_add_hook(vm, 0x3870, 0x3870, hook_noop, NULL);
     if (getenv("NM_TRACE")) {
         orig_vm_add_hook(vm, 0xe000, 0xeaff, hook_trace, NULL);
@@ -429,7 +468,7 @@ static OrigVm *open_render_vm(void)
         0x1d873, 0x43c1, 0x1398f, 0xa809, 0xa82b, 0xa89e, 0x4234,
         0x12e80, 0xb416, 0xb060, 0xb389, 0x12f6f, 0x10d2b, 0x10d20,
         0x12b1f, 0x1220d, 0x166cf, 0x167fb, 0x16c2d, 0xb125, 0xb2e4,
-        0xbe9a, 0x13a6a, 0x13ee2, 0x3870, 0xa7eb
+        0xbe9a, 0x13a6a, 0x13d6e, 0x3870, 0xa7eb, 0x1f41e
     };
     for (size_t i = 0; i < sizeof(hooked) / sizeof(hooked[0]); i++)
         patch_original_retf(vm, hooked[i]);
@@ -442,9 +481,8 @@ static OrigVm *open_render_vm(void)
 /* Mirror the original 0x0bf91 config loader: copy C cfg fields into the
    original DGROUP runtime globals and rebuild the 0x1fea content table via
    0x141e:0x1a2c. */
-static void orig_sync_cfg(OrigVm *vm)
+static void orig_sync_cfg_current(OrigVm *vm)
 {
-    cfg_set_defaults();
     orig_vm_ds_write(vm, 0x5764, g_cfg + 0x53, 50);
     orig_vm_ds_write(vm, 0x598a, g_cfg + 0x153, 10);
     for (int i = 0; i < 6; i++) {
@@ -470,6 +508,12 @@ static void orig_sync_cfg(OrigVm *vm)
         fprintf(stderr, "orig_sync_cfg: 0x1a2c failed\n");
         exit(2);
     }
+}
+
+static void orig_sync_cfg(OrigVm *vm)
+{
+    cfg_set_defaults();
+    orig_sync_cfg_current(vm);
 }
 
 static void save_ref(void)
@@ -1018,6 +1062,75 @@ static void test_content_help_oracle(void)
     }
 }
 
+static void test_password_prompt_oracle(void)
+{
+    g_case = "ui_password_prompt_oracle";
+    OrigVm *vm = open_render_vm();
+    cfg_set_defaults();
+    cfg_set_string(0x153, "secret", 10);
+    cfg_set_string(0x53, "My hint", 50);
+    orig_sync_cfg_current(vm);
+    init_ui_palette();
+    gfx_clear(0);
+    g_capture_requested = 1;
+    g_captured = 0;
+    if (orig_vm_call(vm, 0x0ea2u, 0x02a4u, NULL, 0, NULL, NULL) != 0) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] VM password prompt failed\n", g_case);
+    }
+    g_capture_requested = 0;
+    if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture\n", g_case); }
+    memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
+    memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
+    orig_vm_close(vm);
+
+    cfg_set_defaults();
+    cfg_set_string(0x153, "secret", 10);
+    cfg_set_string(0x53, "My hint", 50);
+    ui_init();
+    ui_enter_option_password_prompt();
+    init_ui_palette();
+    gfx_clear(0);
+    draw_option_password_prompt();
+    compare_screen("password prompt");
+}
+
+static void test_password_editor_oracle(void)
+{
+    g_case = "ui_password_editor_oracle";
+    OrigVm *vm = open_render_vm();
+    cfg_set_defaults();
+    cfg_set_string(0x153, "secret", 10);
+    cfg_set_string(0x53, "My hint", 50);
+    orig_sync_cfg_current(vm);
+    /* Options setup 0xec8f copies the hint into DS:0xe2b before opening
+       the password editor. */
+    orig_vm_ds_write(vm, 0xe2b, g_cfg + 0x53, 50);
+    init_ui_palette();
+    gfx_clear(0);
+    g_capture_requested = 1;
+    g_captured = 0;
+    if (orig_vm_call(vm, 0x0ea2u, 0x0001u, NULL, 0, NULL, NULL) != 0) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] VM password editor failed\n", g_case);
+    }
+    g_capture_requested = 0;
+    if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture\n", g_case); }
+    memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
+    memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
+    orig_vm_close(vm);
+
+    cfg_set_defaults();
+    cfg_set_string(0x153, "secret", 10);
+    cfg_set_string(0x53, "My hint", 50);
+    ui_init();
+    ui_enter_option_password();
+    init_ui_palette();
+    gfx_clear(0);
+    draw_option_password();
+    compare_screen("password editor");
+}
+
 int main(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -1037,6 +1150,8 @@ int main(int argc, char **argv)
     test_content_maxmult_oracle();
     test_content_ops_oracle();
     test_content_help_oracle();
+    test_password_prompt_oracle();
+    test_password_editor_oracle();
     if (g_failures) {
         fprintf(stderr, "%d/%d checks failed\n", g_failures, g_checks);
         return 1;

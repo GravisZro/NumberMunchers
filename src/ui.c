@@ -828,8 +828,12 @@ static void draw_content_range_dialog(void) {
     gfx_rect(192, 113, fx2, 132, ui_fg());
     if (g_content_substage == 0) {
         gfx_draw_text(197, 78, g_content_input, ui_fg(), 8);
+        int cx = 197 + (int)strlen(g_content_input) * 8;
+        gfx_fill_rect(cx, 73 + 13, cx + 8, 73 + 15, ui_fg());
     } else {
         gfx_draw_text(197, 118, g_content_input, ui_fg(), 8);
+        int cx = 197 + (int)strlen(g_content_input) * 8;
+        gfx_fill_rect(cx, 113 + 13, cx + 8, 113 + 15, ui_fg());
     }
     if (g_content_error) {
         gfx_draw_text(5, 157,
@@ -859,6 +863,8 @@ static void draw_content_maxmult_dialog(void) {
         gfx_fill_rect(220, 81, 254, 100, 0);
         gfx_rect(220, 81, 254, 100, ui_fg());
         gfx_draw_text(225, 86, g_content_input, ui_fg(), 8);
+        int mcx = 225 + (int)strlen(g_content_input) * 8;
+        gfx_fill_rect(mcx, 81 + 13, mcx + 8, 81 + 15, ui_fg());
         /* 0x1513b: highest munchable / product breakdown always shown. */
         int product = hi * maxm;
         char num[32], prod[32];
@@ -1103,16 +1109,18 @@ static void draw_option_password(void) {
     draw_text_box(0x48, 0, 3, 0, 3, "Set Password");
     gfx_draw_text(5, 32, "Enter a new password:", ui_fg(), 8);
     gfx_rect(110, 50, 208, 69, ui_fg());
-    gfx_draw_text(115, 56, g_pw_draft, ui_fg(), 8);
-    if (!g_pw_editing_hint)
-        gfx_fill_rect(115 + (int)strlen(g_pw_draft) * 8, 61,
-                      115 + (int)strlen(g_pw_draft) * 8 + 8, 63, ui_fg());
+    gfx_draw_text(115, 55, g_pw_draft, ui_fg(), 8);
+    if (!g_pw_editing_hint) {
+        int pcx = 115 + (int)strlen(g_pw_draft) * 8;
+        gfx_fill_rect(pcx, 50 + 13, pcx + 8, 50 + 15, ui_fg());
+    }
     gfx_draw_text(5, 77, "Enter a hint:", ui_fg(), 8);
     gfx_rect(1, 95, 317, 114, ui_fg());
-    gfx_draw_text(6, 101, g_pw_hint_draft, ui_fg(), 8);
-    if (g_pw_editing_hint)
-        gfx_fill_rect(6 + (int)strlen(g_pw_hint_draft) * 8, 106,
-                      6 + (int)strlen(g_pw_hint_draft) * 8 + 8, 108, ui_fg());
+    gfx_draw_text(6, 100, g_pw_hint_draft, ui_fg(), 5);
+    if (g_pw_editing_hint) {
+        int hcx = 6 + gfx_text_width(g_pw_hint_draft, 5);
+        gfx_fill_rect(hcx, 95 + 13, hcx + 6, 95 + 15, ui_fg());
+    }
     draw_text_box(0x04, 172, 3, 0, 3,
         "Type entry, then press Enter.\nEscape: Options Menu\n");
 }
@@ -1121,14 +1129,21 @@ static void draw_option_password_prompt(void) {
     clear_screen_black();
     draw_text_box(0x48, 0, 3, 0, 3, "Options");
     gfx_draw_text(5, 32, "Enter the password:", ui_fg(), 8);
-    gfx_rect(80, 50, 238, 69, ui_fg());
-    gfx_draw_text(85, 56, g_pw_attempt, ui_fg(), 8);
-    if (!g_pw_rejected)
-        gfx_fill_rect(85 + (int)strlen(g_pw_attempt) * 8, 61,
-                      85 + (int)strlen(g_pw_attempt) * 8 + 8, 63, ui_fg());
+    /* 0xecc4/0xa7e:0x2e3: 10-char field centered via flags=1 gives
+       x=110..208, y=80..99 with inner text at (115,85). */
+    gfx_fill_rect(110, 80, 208, 99, 0);
+    gfx_rect(110, 80, 208, 99, ui_fg());
+    gfx_draw_text(115, 85, g_pw_attempt, ui_fg(), 8);
+    if (!g_pw_rejected) {
+        int pcx = 115 + (int)strlen(g_pw_attempt) * 8;
+        gfx_fill_rect(pcx, 80 + 13, pcx + 8, 80 + 15, ui_fg());
+    }
     char hint[64];
     cfg_get_string(0x53, hint, 50);
-    if (hint[0]) gfx_draw_text_centered(115, hint, ui_fg(), 8);
+    if (hint[0]) {
+        int w = gfx_text_width(hint, 5);
+        gfx_draw_text((SCREEN_W - 1 - w) / 2, 120, hint, ui_fg(), 5);
+    }
     if (g_pw_rejected) {
         draw_text_box(0xc3, 0, 3, 0, 3,
             "\nThat password is not correct.\n\nPlease try again.\n\n");
