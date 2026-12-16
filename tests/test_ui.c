@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <unistd.h>
 
+#include "../src/game.h"
 #include "../src/ui.c"
 
 #ifndef NM_ORIGINAL_EXE
@@ -391,12 +392,112 @@ static void test_erase_hof_flow(void)
     if (oldcwd[0]) { if (chdir(oldcwd) != 0) { /* ignore */ } }
 }
 
+static void test_generic_yesno_prompts(void)
+{
+    snprintf(t_case, sizeof(t_case), "generic_yesno_prompts");
+    cfg_set_defaults();
+    ui_init();
+    ui_enter_menu();
+
+    /* Play instructions prompt: selection keys only change selection. */
+    g_state = ST_MENU_PLAY_PROMPT;
+    g_prompt_return = 1; /* No initially */
+    ui_key(K_UP);
+    check_i32("play prompt up keeps No", g_prompt_return, 1);
+    ui_key(K_LEFT);
+    check_i32("play prompt left selects Yes", g_prompt_return, 0);
+    ui_key(K_DOWN);
+    check_i32("play prompt down keeps Yes", g_prompt_return, 0);
+    ui_key(K_RIGHT);
+    check_i32("play prompt right selects No", g_prompt_return, 1);
+    ui_key('y');
+    check_i32("play prompt y selects Yes", g_prompt_return, 0);
+    check_i32("play prompt y does not confirm",
+              g_state, ST_MENU_PLAY_PROMPT);
+    ui_key(K_ENTER);
+    check_i32("play prompt enter confirms Yes to instructions",
+              g_state, ST_INFO);
+    check_i32("instructions start page", g_info_start, 6);
+    check_i32("instructions page count", g_info_count, 5);
+
+    ui_enter_menu();
+    g_state = ST_MENU_PLAY_PROMPT;
+    g_prompt_return = 1;
+    ui_key(K_ESC);
+    check_i32("play prompt escape returns menu", g_state, ST_MENU);
+
+    ui_enter_menu();
+    g_state = ST_MENU_PLAY_PROMPT;
+    g_prompt_return = 1;
+    ui_key('x');
+    check_i32("play prompt other key confirms No",
+              g_state, ST_MODE_SELECT);
+
+    /* Play-again prompt: initially Yes; N selects No and waits. */
+    g_game.selected_mode = 0;
+    g_state = ST_PLAY_AGAIN;
+    g_prompt_return = 0;
+    ui_key(K_UP);
+    check_i32("play again up keeps Yes", g_prompt_return, 0);
+    ui_key('n');
+    check_i32("play again n selects No", g_prompt_return, 1);
+    check_i32("play again n does not exit", g_state, ST_PLAY_AGAIN);
+    ui_key(K_SPACE);
+    check_i32("play again space confirms No to menu", g_state, ST_MENU);
+
+    g_state = ST_PLAY_AGAIN;
+    g_prompt_return = 0;
+    ui_key(K_ESC);
+    check_i32("play again escape returns menu", g_state, ST_MENU);
+
+    g_state = ST_PLAY_AGAIN;
+    g_prompt_return = 1;
+    ui_key('y');
+    check_i32("play again y selects Yes", g_prompt_return, 0);
+    check_i32("play again y does not start", g_state, ST_PLAY_AGAIN);
+    ui_key(K_ENTER);
+    check_i32("play again enter starts game", g_state, ST_GAME);
+    /* Complete the blocking board-entry wipe so later game_key checks are
+       not ignored by the entry-wipe input gate. */
+    for (int i = 0; i < 40; i++) game_update(1);
+    gfx_transition_cancel();
+    memset(&g_game, 0, sizeof(g_game));
+    ui_enter_menu();
+
+    /* In-game quit confirm uses same generic widget and confirms on any
+       non-selection key, including Space/letters. */
+    g_game.quit_confirm = 1;
+    game_key(K_LEFT);
+    GameRenderState rs;
+    game_get_render_state(&rs);
+    check_i32("quit confirm left selects Yes", rs.quit_sel, 1);
+    game_key('x');
+    check_i32("quit confirm other key accepts Yes", g_game.quit_confirm, 0);
+    check_i32("quit confirm yes aborts game", g_game.aborted, 1);
+    check_i32("quit confirm yes sets game over", g_game.game_over, 1);
+
+    memset(&g_game, 0, sizeof(g_game));
+    g_game.quit_confirm = 1;
+    game_key(K_RIGHT);
+    game_get_render_state(&rs);
+    check_i32("quit confirm right selects No", rs.quit_sel, 2);
+    game_key(K_SPACE);
+    check_i32("quit confirm space cancels", g_game.quit_confirm, 0);
+    check_i32("quit confirm No does not abort", g_game.aborted, 0);
+
+    memset(&g_game, 0, sizeof(g_game));
+    g_game.quit_confirm = 1;
+    game_key(K_ESC);
+    check_i32("quit confirm escape cancels", g_game.quit_confirm, 0);
+}
+
 int main(void)
 {
     test_joystick_mapping();
     test_calibration_thresholds();
     test_password_flow();
     test_erase_hof_flow();
+    test_generic_yesno_prompts();
     if (g_failures) {
         fprintf(stderr, "%d/%d checks failed\n", g_failures, g_checks);
         return 1;

@@ -1178,7 +1178,12 @@ void game_key(int key) {
             g_quit_sel = 2;
         } else if (key == K_UP || key == K_DOWN) {
             /* No change for the two-option horizontal selection. */
-        } else if (key == K_ENTER) {
+        } else if (key == K_ESC) {
+            g_game.quit_confirm = 0;
+            g_quit_sel = 2;
+        } else {
+            /* Any other non-selection key confirms the current choice like
+               the generic 0x1218:0xdef widget. */
             if (g_quit_sel == 1) {
                 g_game.quit_confirm = 0;
                 g_game.aborted = 1;
@@ -1187,9 +1192,6 @@ void game_key(int key) {
             } else {
                 g_game.quit_confirm = 0;
             }
-            g_quit_sel = 2;
-        } else if (key == K_ESC) {
-            g_game.quit_confirm = 0;
             g_quit_sel = 2;
         }
         return;

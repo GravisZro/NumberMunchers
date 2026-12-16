@@ -1391,26 +1391,26 @@ void ui_key(int key) {
         }
         break;
     case ST_MENU_PLAY_PROMPT:
-        if (key == K_LEFT || key == K_RIGHT || key == K_UP || key == K_DOWN) {
-            g_prompt_return = !g_prompt_return;
-        } else if (key == 'y' || key == 'Y') {
-            /* Yes: show instructions pages 6..10 */
-            g_info_return_state = ST_MENU;
-            g_prompt_return = 0;
-            g_info_cancel = 1; /* mark came from prompt */
-            ui_enter_info(6, 5, ST_MENU_PLAY_PROMPT);
-        } else if (key == 'n' || key == 'N') {
-            g_prompt_return = 1;
-            ui_enter_mode_select(cfg_get_word(0x15e) >= 0 ? 0 : 0);
-        } else if (key == K_ENTER || key == K_SPACE) {
+        /* 0x1218:0x0def generic Yes/No widget: Left/Y selects Yes, Right/N
+           selects No, Up/Down do nothing, any other non-Esc key confirms the
+           current selection, Esc cancels back to the main menu. */
+        if (key == K_LEFT || key == 'y' || key == 'Y') {
+            g_prompt_return = 0; /* Yes */
+        } else if (key == K_RIGHT || key == 'n' || key == 'N') {
+            g_prompt_return = 1; /* No */
+        } else if (key == K_UP || key == K_DOWN) {
+            /* no change */
+        } else if (key == K_ESC) {
+            ui_enter_menu();
+        } else {
             if (g_prompt_return == 0) {
-                g_info_cancel = 1;
+                /* Yes: show instructions pages 6..10 */
+                g_info_return_state = ST_MENU;
+                g_info_cancel = 1; /* mark came from prompt */
                 ui_enter_info(6, 5, ST_MENU_PLAY_PROMPT);
             } else {
                 ui_enter_mode_select(0);
             }
-        } else if (key == K_ESC) {
-            ui_enter_menu();
         }
         break;
     case ST_MODE_SELECT:
@@ -1478,18 +1478,23 @@ void ui_key(int key) {
         }
         break;
     case ST_PLAY_AGAIN:
-        if (key == K_LEFT || key == K_RIGHT || key == K_UP || key == K_DOWN)
-            g_prompt_return = !g_prompt_return;
-        else if (key == 'y' || key == 'Y') {
-            g_state = ST_GAME;
-            game_start(g_game.selected_mode);
-        } else if (key == 'n' || key == 'N' || key == K_ESC) {
+        /* 0xc759 generic Yes/No widget (initial selection Yes): same key
+           semantics as the play prompt; Esc or confirmed No return to menu. */
+        if (key == K_LEFT || key == 'y' || key == 'Y') {
+            g_prompt_return = 0; /* Yes */
+        } else if (key == K_RIGHT || key == 'n' || key == 'N') {
+            g_prompt_return = 1; /* No */
+        } else if (key == K_UP || key == K_DOWN) {
+            /* no change */
+        } else if (key == K_ESC) {
             ui_enter_menu();
-        } else if (key == K_ENTER || key == K_SPACE) {
+        } else {
             if (g_prompt_return == 0) {
                 g_state = ST_GAME;
                 game_start(g_game.selected_mode);
-            } else ui_enter_menu();
+            } else {
+                ui_enter_menu();
+            }
         }
         break;
     case ST_OPTIONS:

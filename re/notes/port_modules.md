@@ -543,3 +543,13 @@ returns to Options after confirmation.  `nm_ui_tests` covers the mode list
 wraparound, per-entry delete/cancel/save behavior, empty mode behavior,
 Erase-ALL confirmation/cancel/accept, and config persistence.
 
+Aligned the three generic Yes/No dialogs with the original
+`0x1218:0x0def` list widget (`0x12f6f`): the play-instructions prompt, the
+play-again prompt, and the in-game quit confirmation now treat Left/Y as
+select-Yes, Right/N as select-No, Up/Down as no change, Esc as cancel, and any
+other non-selection key (including Enter/Space/letters) as confirming the
+current selection.  Previously Y/N acted immediately and quit confirmation
+ignored non-Enter confirm keys.  `nm_ui_tests` exercises selection-only Y/N
+behavior, confirmation on Enter/Space/other keys, Escape cancellation, and the
+quit-confirm Yes/No abort semantics.
+
