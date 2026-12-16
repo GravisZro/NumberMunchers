@@ -245,6 +245,7 @@ static void hook_joy_button(OrigVm *vm, void *u, uint32_t a)
 static int g_capture_requested;
 static int g_captured;
 static int g_waitkey_skip_first;
+static int g_cursor_script_enter;
 static uint8_t g_cap_fb[SCREEN_W * SCREEN_H];
 static uint8_t g_cap_pal[768];
 static void hook_waitkey(OrigVm *vm, void *u, uint32_t a)
@@ -396,6 +397,11 @@ static void hook_font_draw(OrigVm *vm, void *u, uint32_t a)
 static void hook_cursor(OrigVm *vm, void *u, uint32_t a)
 {
     (void)u; (void)a;
+    if (g_cursor_script_enter > 0) {
+        g_cursor_script_enter--;
+        orig_vm_set_ax_dx(vm, 0x0d, 0);
+        return;
+    }
     int x = (int16_t)orig_vm_stack16(vm, 2);
     int y = (int16_t)orig_vm_stack16(vm, 3);
     int w = (int16_t)orig_vm_stack16(vm, 4);
@@ -564,7 +570,9 @@ static void compare_screen(const char *what)
                 g_case, what, diff, fx, fy, g_fb[fy * SCREEN_W + fx],
                 g_ref_fb[fy * SCREEN_W + fx], minx, miny, maxx, maxy);
         if (getenv("NM_DUMP_DIFF")) {
-            for (int y = miny; y <= maxy && y < miny + 40; y++) {
+            int y0 = getenv("NM_DUMP_ALL") ? 150 : miny;
+            int y1 = getenv("NM_DUMP_ALL") ? 199 : (maxy < miny + 40 ? maxy : miny + 39);
+            for (int y = y0; y <= y1; y++) {
                 int cd=0, rd=0, fnz=320;
                 for (int x=0; x<SCREEN_W; x++) {
                     if (g_fb[y*SCREEN_W+x]) cd++;
@@ -781,30 +789,36 @@ static void test_prompt_instructions_oracle(void)
 
 static void test_options_oracle(void)
 {
-    g_case = "ui_options_oracle";
-    OrigVm *vm = open_render_vm();
-    orig_vm_ds_write8(vm, 0x598a, 0); /* no password */
-    init_ui_palette();
-    gfx_clear(0);
-    g_capture_requested = 1;
-    g_captured = 0;
-    if (orig_vm_call(vm, 0x0ea2u, 0x03d1u, NULL, 0, NULL, NULL) != 0) {
-        g_failures++;
-        fprintf(stderr, "FAIL [%s] VM options failed\n", g_case);
-    }
-    g_capture_requested = 0;
-    if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture\n", g_case); }
-    memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
-    memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
-    orig_vm_close(vm);
+    for (int enabled = 0; enabled <= 1; enabled++) {
+        g_case = "ui_options_oracle";
+        OrigVm *vm = open_render_vm();
+        cfg_set_defaults();
+        if (enabled) cfg_set_byte(0x52, 1);
+        orig_sync_cfg_current(vm);
+        init_ui_palette();
+        gfx_clear(0);
+        g_capture_requested = 1;
+        g_captured = 0;
+        if (orig_vm_call(vm, 0x0ea2u, 0x03d1u, NULL, 0, NULL, NULL) != 0) {
+            g_failures++;
+            fprintf(stderr, "FAIL [%s] VM options failed\n", g_case);
+        }
+        g_capture_requested = 0;
+        if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture\n", g_case); }
+        memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
+        memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
+        orig_vm_close(vm);
 
-    cfg_set_defaults();
-    ui_init();
-    ui_enter_options();
-    init_ui_palette();
-    gfx_clear(0);
-    draw_options();
-    compare_screen("options menu");
+        cfg_set_defaults();
+        if (enabled) cfg_set_byte(0x52, 1);
+        ui_init();
+        ui_enter_options();
+        init_ui_palette();
+        gfx_clear(0);
+        draw_options();
+        compare_screen("options menu");
+        cfg_set_defaults();
+    }
 }
 
 static void test_erase_select_oracle(void)
@@ -863,90 +877,121 @@ static void test_main_menu_oracle(void)
 
 static void test_mode_select_oracle(void)
 {
-    g_case = "ui_mode_select_oracle";
-    OrigVm *vm = open_render_vm();
-    for (int i = 0; i < 6; i++) orig_vm_ds_write8(vm, 0x5a5a + i, 1);
-    orig_vm_ds_write16(vm, 0x6042, 0);
-    init_ui_palette();
-    gfx_clear(0);
-    g_capture_requested = 1;
-    g_captured = 0;
-    uint16_t args[2] = { 0, 0 };
-    if (orig_vm_call(vm, 0x1218u, 0x09edu, args, 2, NULL, NULL) != 0) {
-        g_failures++;
-        fprintf(stderr, "FAIL [%s] VM mode-select failed\n", g_case);
-    }
-    g_capture_requested = 0;
-    if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture\n", g_case); }
-    memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
-    memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
-    orig_vm_close(vm);
+    static const uint8_t masks[3][6] = {
+        {1,1,1,1,1,1}, {1,0,1,0,1,0}, {0,1,1,0,0,0}
+    };
+    static const int inits[3] = { 0, 1, 1 };
+    for (int c = 0; c < 3; c++) {
+        g_case = "ui_mode_select_oracle";
+        OrigVm *vm = open_render_vm();
+        for (int i = 0; i < 6; i++) {
+            orig_vm_ds_write8(vm, 0x5a5a + i, masks[c][i]);
+            cfg_set_byte(0x28 + i, masks[c][i]);
+        }
+        orig_vm_ds_write16(vm, 0x6042, (uint16_t)inits[c]);
+        init_ui_palette();
+        gfx_clear(0);
+        g_capture_requested = 1;
+        g_captured = 0;
+        uint16_t args[2] = { (uint16_t)inits[c], 0 };
+        if (orig_vm_call(vm, 0x1218u, 0x09edu, args, 2, NULL, NULL) != 0) {
+            g_failures++;
+            fprintf(stderr, "FAIL [%s] VM mode-select failed\n", g_case);
+        }
+        g_capture_requested = 0;
+        if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture\n", g_case); }
+        memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
+        memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
+        orig_vm_close(vm);
 
-    cfg_set_defaults();
-    ui_init();
-    ui_enter_mode_select(0);
-    init_ui_palette();
-    gfx_clear(0);
-    draw_mode_select();
-    compare_screen("mode select");
+        ui_init();
+        ui_enter_mode_select(inits[c]);
+        init_ui_palette();
+        gfx_clear(0);
+        draw_mode_select();
+        compare_screen("mode select");
+    }
 }
 
 static void test_hof_select_oracle(void)
 {
-    g_case = "ui_hof_select_oracle";
-    OrigVm *vm = open_render_vm();
-    for (int i = 0; i < 6; i++) orig_vm_ds_write8(vm, 0x5a5a + i, 1);
-    orig_vm_ds_write16(vm, 0x6042, 0);
-    init_ui_palette();
-    gfx_clear(0);
-    g_capture_requested = 1;
-    g_captured = 0;
-    uint16_t args[2] = { 0, 1 };
-    if (orig_vm_call(vm, 0x1218u, 0x09edu, args, 2, NULL, NULL) != 0) {
-        g_failures++;
-        fprintf(stderr, "FAIL [%s] VM hof-select failed\n", g_case);
-    }
-    g_capture_requested = 0;
-    if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture\n", g_case); }
-    memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
-    memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
-    orig_vm_close(vm);
+    static const uint8_t masks[3][6] = {
+        {1,1,1,1,1,1}, {1,0,1,0,1,0}, {0,1,1,0,0,0}
+    };
+    static const int inits[3] = { 0, 1, 1 };
+    for (int c = 0; c < 3; c++) {
+        g_case = "ui_hof_select_oracle";
+        OrigVm *vm = open_render_vm();
+        for (int i = 0; i < 6; i++) {
+            orig_vm_ds_write8(vm, 0x5a5a + i, masks[c][i]);
+            cfg_set_byte(0x28 + i, masks[c][i]);
+        }
+        orig_vm_ds_write16(vm, 0x6042, (uint16_t)inits[c]);
+        init_ui_palette();
+        gfx_clear(0);
+        g_capture_requested = 1;
+        g_captured = 0;
+        uint16_t args[2] = { (uint16_t)inits[c], 1 };
+        if (orig_vm_call(vm, 0x1218u, 0x09edu, args, 2, NULL, NULL) != 0) {
+            g_failures++;
+            fprintf(stderr, "FAIL [%s] VM hof-select failed\n", g_case);
+        }
+        g_capture_requested = 0;
+        if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture\n", g_case); }
+        memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
+        memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
+        orig_vm_close(vm);
 
-    cfg_set_defaults();
-    ui_init();
-    ui_enter_hof_select();
-    init_ui_palette();
-    gfx_clear(0);
-    draw_hof_select();
-    compare_screen("Hall of Fame select");
+        ui_init();
+        ui_enter_hof_select();
+        init_ui_palette();
+        gfx_clear(0);
+        draw_hof_select();
+        compare_screen("Hall of Fame select");
+        cfg_set_defaults();
+    }
 }
 
 static void test_content_oracle(void)
 {
-    g_case = "ui_content_oracle";
-    OrigVm *vm = open_render_vm();
-    orig_sync_cfg(vm);
-    init_ui_palette();
-    gfx_clear(0);
-    g_capture_requested = 1;
-    g_captured = 0;
-    if (orig_vm_call(vm, 0x141eu, 0x06bcu, NULL, 0, NULL, NULL) != 0) {
-        g_failures++;
-        fprintf(stderr, "FAIL [%s] VM content failed\n", g_case);
-    }
-    g_capture_requested = 0;
-    if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture\n", g_case); }
-    memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
-    memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
-    orig_vm_close(vm);
+    for (int variant = 0; variant < 2; variant++) {
+        g_case = "ui_content_oracle";
+        OrigVm *vm = open_render_vm();
+        cfg_set_defaults();
+        if (variant == 1) {
+            for (int i = 0; i < 6; i++) cfg_set_byte(0x28 + i, i == 0);
+            cfg_set_byte(0x2e, 1);
+            cfg_set_word(0x34, 12);
+            cfg_set_word(0x3e, 99);
+            cfg_set_word(0x48, 10);
+            cfg_set_byte(0x4a, 0); cfg_set_byte(0x4b, 1);
+            cfg_set_byte(0x4c, 0); cfg_set_byte(0x4d, 1);
+            cfg_set_byte(0x4e, 1); cfg_set_byte(0x4f, 1);
+            cfg_set_byte(0x50, 1); cfg_set_byte(0x51, 0);
+        }
+        orig_sync_cfg_current(vm);
+        init_ui_palette();
+        gfx_clear(0);
+        g_capture_requested = 1;
+        g_captured = 0;
+        if (orig_vm_call(vm, 0x141eu, 0x06bcu, NULL, 0, NULL, NULL) != 0) {
+            g_failures++;
+            fprintf(stderr, "FAIL [%s] VM content failed\n", g_case);
+        }
+        g_capture_requested = 0;
+        if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture\n", g_case); }
+        memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
+        memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
+        orig_vm_close(vm);
 
-    cfg_set_defaults();
-    ui_init();
-    ui_enter_option_content();
-    init_ui_palette();
-    gfx_clear(0);
-    draw_option_content();
-    compare_screen("Set Content screen");
+        ui_init();
+        ui_enter_option_content();
+        init_ui_palette();
+        gfx_clear(0);
+        draw_option_content();
+        compare_screen("Set Content screen");
+        cfg_set_defaults();
+    }
 }
 
 static void test_content_range_oracle(void)
@@ -1229,6 +1274,42 @@ static void test_calibration_oracle(void)
     }
 }
 
+static void test_password_rejected_oracle(void)
+{
+    g_case = "ui_password_rejected_oracle";
+    OrigVm *vm = open_render_vm();
+    cfg_set_defaults();
+    cfg_set_string(0x153, "secret", 10);
+    cfg_set_string(0x53, "My hint", 50);
+    orig_sync_cfg_current(vm);
+    init_ui_palette();
+    gfx_clear(0);
+    g_capture_requested = 1;
+    g_captured = 0;
+    g_cursor_script_enter = 1;
+    if (orig_vm_call(vm, 0x0ea2u, 0x02a4u, NULL, 0, NULL, NULL) != 0) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] VM password rejected failed\n", g_case);
+    }
+    g_cursor_script_enter = 0;
+    g_capture_requested = 0;
+    if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture\n", g_case); }
+    memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
+    memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
+    orig_vm_close(vm);
+
+    cfg_set_defaults();
+    cfg_set_string(0x153, "secret", 10);
+    cfg_set_string(0x53, "My hint", 50);
+    ui_init();
+    ui_enter_option_password_prompt();
+    g_pw_rejected = 1;
+    init_ui_palette();
+    gfx_clear(0);
+    draw_option_password_prompt();
+    compare_screen("password rejected modal");
+}
+
 int main(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -1249,6 +1330,7 @@ int main(int argc, char **argv)
     test_content_ops_oracle();
     test_content_help_oracle();
     test_password_prompt_oracle();
+    test_password_rejected_oracle();
     test_password_editor_oracle();
     test_name_entry_oracle();
     test_calibration_oracle();

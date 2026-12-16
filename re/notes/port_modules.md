@@ -693,3 +693,13 @@ Expanded calibration oracle coverage to all six present-stick prompts
 original modal wait sequence (`0x13d1..` loop), total 35 UI pixel-oracle
 screens.
 
+Expanded the UI render oracle to cover enabled/disabled Options joystick label
+variants, mode/Hall-of-Fame select lists with 2/3/all enabled modes and
+non-zero initial selections, alternate Set Content configuration (single
+enabled row, in-order sequence, multi-digit range/max multiplier, varied
+operator bits), and the rejected-password modal via scripted original input
+(`0x13c8:0x262` -> `0x13d6e` -> `0xaf6a`).  This exposed and fixed a real
+password-prompt mismatch: the normal prompt footer was drawn after the
+rejection modal, leaving its border/text visible; it now draws before the
+modal so the modal overlays it exactly like `0xecc4`/`0xaf6a`.
+

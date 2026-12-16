@@ -1144,14 +1144,16 @@ static void draw_option_password_prompt(void) {
         int w = gfx_text_width(hint, 5);
         gfx_draw_text((SCREEN_W - 1 - w) / 2, 120, hint, ui_fg(), 5);
     }
+    draw_text_box(0x04, 172, 3, 0, 3,
+        "Type entry, then press Enter.\nEscape: Main Menu");
     if (g_pw_rejected) {
+        /* The rejection modal draws over the prompt (including its footer),
+           exactly as 0xaf6a does after the failed 0xecc4 input attempt. */
         draw_text_box(0xc3, 0, 3, 0, 3,
             "\nThat password is not correct.\n\nPlease try again.\n\n");
         draw_text_box(0x46, 0x0fff, 3, 0, 3,
             "\nPress Space Bar to continue.\n");
     }
-    draw_text_box(0x04, 172, 3, 0, 3,
-        "Type entry, then press Enter.\nEscape: Main Menu");
 }
 
 static void draw_option_calibrate(void) {
