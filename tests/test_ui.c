@@ -491,6 +491,83 @@ static void test_generic_yesno_prompts(void)
     check_i32("quit confirm escape cancels", g_game.quit_confirm, 0);
 }
 
+static void test_name_entry_flow(void)
+{
+    char oldcwd[512];
+    if (!getcwd(oldcwd, sizeof(oldcwd))) oldcwd[0] = 0;
+    if (chdir("/tmp/opencode") != 0) { /* ignore */ }
+
+    snprintf(t_case, sizeof(t_case), "name_entry_flow");
+    cfg_set_defaults();
+    hof_clear_all();
+    g_game.selected_mode = 0;
+    g_game.aborted = 0;
+    g_game.score = 100;
+    g_state = ST_GAME;
+    game_finish_to_ui();
+    check_i32("qualifying score opens name entry", g_state, ST_NAME_ENTRY);
+    check_i32("first best score message kind", g_name_msg_kind, 2);
+
+    /* Escape on empty input inserts default name and goes to Hall. */
+    ui_key(K_ESC);
+    check_i32("escape commits and enters Hall", g_state, ST_HALL);
+    HofEntry list[HOF_MAX];
+    int count = 0;
+    hof_load_mode(0, list, &count);
+    check_i32("escape inserted default entry", count, 1);
+    check_i32("default unknown muncher name",
+              strcmp(list[0].name, "The Unknown Muncher") == 0, 1);
+    check_i32("default entry score", (int)list[0].score, 100);
+    g_ui_wipe_mode = 0;
+    gfx_transition_cancel();
+    ui_enter_menu();
+
+    /* Non-best qualifier uses normal message; Enter inserts typed name. */
+    cfg_set_defaults();
+    hof_clear_all();
+    hof_insert_mode(0, "High", 500);
+    g_game.selected_mode = 0;
+    g_game.aborted = 0;
+    g_game.score = 100;
+    g_state = ST_GAME;
+    game_finish_to_ui();
+    check_i32("second qualifier name entry", g_state, ST_NAME_ENTRY);
+    check_i32("normal qualifier message kind", g_name_msg_kind, 1);
+    ui_text_input("Alice");
+    ui_key(K_ENTER);
+    check_i32("enter commits and enters Hall", g_state, ST_HALL);
+    hof_load_mode(0, list, &count);
+    check_i32("normal entry inserted", count, 2);
+    check_i32("inserted after higher score",
+              strcmp(list[1].name, "Alice") == 0, 1);
+    g_ui_wipe_mode = 0;
+    gfx_transition_cancel();
+    ui_enter_menu();
+
+    /* Perfect score uses perfect message variant; empty Enter defaults. */
+    cfg_set_defaults();
+    hof_clear_all();
+    g_game.selected_mode = 0;
+    g_game.aborted = 0;
+    g_game.score = 1000000u;
+    g_state = ST_GAME;
+    game_finish_to_ui();
+    check_i32("perfect score name entry", g_state, ST_NAME_ENTRY);
+    check_i32("perfect score message kind", g_name_msg_kind, 3);
+    ui_key(K_ENTER);
+    check_i32("empty enter inserts default", g_state, ST_HALL);
+    hof_load_mode(0, list, &count);
+    check_i32("perfect entry inserted", count, 1);
+    check_i32("perfect entry name default",
+              strcmp(list[0].name, "The Unknown Muncher") == 0, 1);
+    check_i32("perfect entry score", (int)list[0].score, 1000000);
+    g_ui_wipe_mode = 0;
+    gfx_transition_cancel();
+    ui_enter_menu();
+
+    if (oldcwd[0]) { if (chdir(oldcwd) != 0) { /* ignore */ } }
+}
+
 int main(void)
 {
     test_joystick_mapping();
@@ -498,6 +575,7 @@ int main(void)
     test_password_flow();
     test_erase_hof_flow();
     test_generic_yesno_prompts();
+    test_name_entry_flow();
     if (g_failures) {
         fprintf(stderr, "%d/%d checks failed\n", g_failures, g_checks);
         return 1;

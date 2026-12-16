@@ -553,3 +553,12 @@ ignored non-Enter confirm keys.  `nm_ui_tests` exercises selection-only Y/N
 behavior, confirmation on Enter/Space/other keys, Escape cancellation, and the
 quit-confirm Yes/No abort semantics.
 
+Aligned the Hall-of-Fame name-entry screen with `0xc5b:0xc2e` / `0xc8d3`:
+Escape or an empty input now still commits the entry (falling back to
+`"The Unknown Muncher"`) instead of skipping the Hall.  The header selects the
+original three message variants: normal qualifier, new best score, and perfect
+1,000,000 score, each followed by `"Congratulations!"`; the name prompt is now
+centered instead of drawn offscreen.  `nm_ui_tests` covers best-score/default
+insertion on Escape, normal qualifier insertion on Enter, and perfect-score
+message selection/empty-Enter default behavior.
+

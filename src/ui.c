@@ -74,6 +74,9 @@ static HofEntry g_erase_entries[HOF_MAX];
 static int g_erase_entry_count = 0;
 static int g_erase_entry_sel = 0;
 static int g_erase_all_yes = 0;
+/* Hall-of-Fame name-entry message variant (0xc62e):
+   1 = normal qualifier, 2 = new best score, 3 = perfect 1,000,000 score. */
+static int g_name_msg_kind = 1;
 
 #define ERASE_SELECT_Y0 73
 #define ERASE_SELECT_STEP 11
@@ -1072,13 +1075,48 @@ static void draw_option_calibrate(void) {
 static void draw_name_entry(void) {
     clear_screen_black();
     draw_outer_border();
-    gfx_draw_text(72, 40, "You made it into the", ui_fg(), 8);
-    gfx_draw_text(48, 55, "Number Munchers Hall of Fame!", ui_fg(), 8);
-    gfx_draw_text(96, 85, "Type your name, and press Enter.", ui_fg(), 8);
+    const char *l1 = "You made it into the";
+    const char *l2 = "Number Munchers Hall of Fame!";
+    if (g_name_msg_kind == 2) {
+        l1 = "You have the Number Munchers";
+        l2 = "Hall of Fame best score!";
+    } else if (g_name_msg_kind == 3) {
+        l1 = "A Number Munchers Hall of Fame";
+        l2 = "perfect score!!!";
+    }
+    gfx_draw_text((320 - (int)strlen(l1) * 8) / 2, 35, l1, ui_fg(), 8);
+    gfx_draw_text((320 - (int)strlen(l2) * 8) / 2, 44, l2, ui_fg(), 8);
+    const char *congrats = "Congratulations!";
+    gfx_draw_text((320 - (int)strlen(congrats) * 8) / 2, 53,
+                  congrats, ui_fg(), 8);
+    const char *prompt = "Type your name, and press Enter.";
+    gfx_draw_text((320 - (int)strlen(prompt) * 8) / 2, 85, prompt,
+                  ui_fg(), 8);
     gfx_rect(40, 105, 280, 121, ui_fg());
     gfx_draw_text(48, 109, g_name_input, ui_fg(), 8);
     /* blinking cursor */
     gfx_fill_rect(48 + g_name_len * 8, 109, 55 + g_name_len * 8, 116, ui_fg());
+}
+
+static void name_entry_commit(void) {
+    if (g_name_len == 0) {
+        strcpy(g_name_input, "The Unknown Muncher");
+        g_name_len = (int)strlen(g_name_input);
+    }
+    int pos = hof_insert_mode(g_game.selected_mode, g_name_input,
+                              g_game.score);
+    if (pos >= 0) {
+        g_hof_highlight_mode = g_game.selected_mode;
+        g_hof_highlight = pos;
+    }
+    ui_save_cfg();
+    if (g_name_then_hall) {
+        g_name_then_hall = 0;
+        g_hall_return = ST_PLAY_AGAIN;
+        ui_enter_hall(g_game.selected_mode, 1);
+    } else {
+        ui_enter_menu();
+    }
 }
 
 void game_finish_to_ui(void) {
@@ -1088,6 +1126,11 @@ void game_finish_to_ui(void) {
     int count = 0;
     hof_load_mode(g_game.selected_mode, list, &count);
     if (hof_qualifies(list, count, g_game.score)) {
+        int pos = 0;
+        while (pos < count && list[pos].score >= g_game.score) pos++;
+        if (g_game.score >= 1000000u) g_name_msg_kind = 3;
+        else if (pos == 0) g_name_msg_kind = 2;
+        else g_name_msg_kind = 1;
         g_name_then_hall = 1;
         ui_enter_name_entry();
     } else {
@@ -1717,35 +1760,10 @@ void ui_key(int key) {
     case ST_NAME_ENTRY:
         if (key == K_BACKSPACE) {
             if (g_name_len > 0) g_name_input[--g_name_len] = 0;
-        } else if (key == K_ENTER) {
-            if (g_name_len == 0) {
-                strcpy(g_name_input, "The Unknown Muncher");
-                g_name_len = (int)strlen(g_name_input);
-            }
-            {
-                int pos = hof_insert_mode(g_game.selected_mode, g_name_input,
-                                          g_game.score);
-                if (pos >= 0) {
-                    g_hof_highlight_mode = g_game.selected_mode;
-                    g_hof_highlight = pos;
-                }
-            }
-            ui_save_cfg();
-            if (g_name_then_hall) {
-                g_name_then_hall = 0;
-                g_hall_return = ST_PLAY_AGAIN;
-                ui_enter_hall(g_game.selected_mode, 1);
-            } else {
-                ui_enter_menu();
-            }
-        } else if (key == K_ESC) {
-            if (g_name_then_hall) {
-                g_name_then_hall = 0;
-                g_hall_return = ST_PLAY_AGAIN;
-                ui_enter_hall(g_game.selected_mode, 1);
-            } else {
-                ui_enter_menu();
-            }
+        } else if (key == K_ENTER || key == K_ESC) {
+            /* 0xc62e always inserts the entry (empty/Esc input falls back to
+               "The Unknown Muncher" rather than skipping the Hall). */
+            name_entry_commit();
         }
         break;
     }
