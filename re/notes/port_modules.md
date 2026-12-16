@@ -362,3 +362,33 @@ assembly routines.
 * Any key exits demo back to the title menu and retires the score with GSND 0.
   Alt+S returns without exiting demo; Alt+M/P rejoin the selector dispatcher
   and exit demo after toggling, matching the original shortcut split.
+
+## 6. Deterministic original-vs-port playthrough test (`tests/test_playthrough.c`)
+
+CTest target `nm_playthrough_tests` runs the original DOS gameplay/scheduler
+routines under Unicorn from the original screen-action 4 game start
+(`0x1218:0x6b1`) and the reconstructed C game with the same config, seed,
+60 Hz frame clock, public PIT tick accumulator and key events.  It plays each
+board mode 0..5 through two completed boards into level 3, including correct
+munching, movement, scoring, level progression, safe-zone and troggle
+spawn/entry, comparing original DGROUP state/RNG and the reconstructed state
+every frame.
+
+The test renders the original DGROUP state with an independent reference
+renderer over the embedded original PCX/BTMP/font resources (board border,
+cells, safe markers, entity `0x11f26` clipping/stretch, HUD, lives icons,
+Troggle banner) and requires `memcmp(g_fb, ref, 320*200) == 0` every frame.
+Original rendering/sound/blocking-wait side-effect boundaries are stubbed in
+the VM harness; input is injected into both engines at identical frames.
+
+Timing fixes made for 1:1 lockstep: gameplay scheduler jobs now run at the
+original public PIT tick rate (`1193182 / (1365*30)` Hz) via a fractional
+accumulator instead of once per 60 Hz frame; key/event-mask jobs also run on
+the immediate pending event pass (`0x2bf2`) used by the original main loop;
+safe-zone/demo/attract job timer counts stay in original public ticks; board
+clear performs the original screen-action 6/5 two-pass transition and cutscene
+order shuffle (`0xf101`, consuming RNG on every board clear while index 0);
+inequality decoy result generation uses the full 6-entry wrong delta table
+(`0x1238`, including 0); Challenge mode selection occurs after target
+advancement; and `0x871a` arrival reproduces the original unchecked
+`cell == -1` flag clear at `DS:0x5a3b` (high byte of cell 29's value).

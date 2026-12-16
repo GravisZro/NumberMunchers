@@ -92,6 +92,27 @@ if(NM_BUILD_TESTS AND NOT MINGW)
     target_compile_definitions(nm_cutscene_tests PRIVATE
       NM_ORIGINAL_EXE="${CMAKE_CURRENT_SOURCE_DIR}/re/work/NM_UNP.EXE")
     add_test(NAME nm_cutscene_tests COMMAND nm_cutscene_tests)
+    add_executable(nm_playthrough_tests
+      tests/test_playthrough.c tests/orig_vm.c tests/test_stubs.c
+      src/gfx.c src/data.c src/ui.c src/mathfuncs.c src/troggle.c src/prng.c src/event.c src/scheduler.c src/job.c src/draw.c src/attract.c
+      src/assets.c
+      src/scene.c
+      src/sound.c src/opl_emu.cpp src/nuked/opl3.c)
+    target_include_directories(nm_playthrough_tests PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/src
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests
+      ${UNICORN_INCLUDE_DIR}
+      ${SDL2_INCLUDE_DIRS})
+    if(TARGET SDL2::SDL2)
+      target_link_libraries(nm_playthrough_tests PRIVATE
+        SDL2::SDL2 m ${UNICORN_LIBRARY})
+    else()
+      target_link_libraries(nm_playthrough_tests PRIVATE
+        ${SDL2_LIBRARIES} m ${UNICORN_LIBRARY})
+    endif()
+    target_compile_definitions(nm_playthrough_tests PRIVATE
+      NM_ORIGINAL_EXE="${CMAKE_CURRENT_SOURCE_DIR}/re/work/NM_UNP.EXE")
+    add_test(NAME nm_playthrough_tests COMMAND nm_playthrough_tests)
   else()
     message(STATUS "Unicorn not found; gameplay comparison tests disabled")
   endif()

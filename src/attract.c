@@ -26,7 +26,7 @@ static int attr_dir_dc(int d) { return d == 1 ? 1 : (d == 3 ? -1 : 0); }
 void attract_controller_85c1(void) {
     Job *j = job_find(7);
     if (j) {
-        int d = orig_ticks_to_60hz(nm_rand(0, 30) + 15);
+        int d = nm_rand(0, 30) + 15;
         j->reload = d;
         j->count = d;
     }

@@ -211,7 +211,8 @@ static int gen_ineq_result(int T, int rel, int want_valid) {
                 if (bound < 1) bound = 1;
                 return T - nm_rand(0, bound);
             }
-            return T - delta_table[nm_rand(0, 5)];
+            static const int wrong_delta[6] = {0, 1, 2, 3, 4, 10};
+            return T - wrong_delta[nm_rand(0, 6)];
         }
     }
 }

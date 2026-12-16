@@ -71,6 +71,10 @@ static void muncher_caught_kill(void);
 static int g_speed_x = 12;
 static int g_speed_y = 10;
 static int g_speed_detected;
+/* Fractional accumulator that advances gameplay scheduler jobs at the
+   original public PIT tick rate (~29.1375 Hz) while game_update runs at the
+   port's fixed 60 Hz frame clock. */
+static double g_orig_tick_accum;
 
 /* 0xc9ad CPU speed detection: count a tight loop over three public PIT ticks.
    Fast machines get 12/10 px movement speeds; machines below the original
@@ -188,7 +192,16 @@ int move_entity_871a(int idx) {
     }
     e->x = e->tx;
     e->y = e->ty;
-    if (e->cell >= 0) g_game.cell_flags[e->cell] &= ~0x40;
+    if (e->cell >= 0) {
+        g_game.cell_flags[e->cell] &= ~0x40;
+    } else {
+        /* Original 0x871a clears bit 0x40 at [entity_cell + 0x5a3c] without
+           checking cell == -1.  For cell -1 this addresses DS:0x5a3b, the
+           high byte of cell_value[29], reproduced here for 1:1 state. */
+        uint16_t v = (uint16_t)g_game.cell_value[NCELLS - 1];
+        v &= 0xbfff;
+        g_game.cell_value[NCELLS - 1] = (int)(int16_t)v;
+    }
     e->cell = e->target_cell;
     e->target_cell = -1;
     return 1;
@@ -694,10 +707,9 @@ static void start_level_jobs(int start_cell) {
         memset(&g_game.entities[i], 0, sizeof(Entity));
 
     /* 0x9856: demo setup adds the 20-byte job at DS:0730 (id 7, selector 5),
-       mask 2, initial 30 original ticks -> 62 ticks at 60 Hz. */
+       mask 2, initial 30 public PIT ticks. */
     if (game_attract_active()) {
-        int d = orig_ticks_to_60hz(30);
-        job_add(7, 5, 0, 2, d, d, 0);
+        job_add(7, 5, 0, 2, 30, 30, 0);
     }
     /* Job 8 renders board on event flag 3; not needed in immediate-mode renderer.
        Job 9/10 update score/lives labels; likewise unnecessary. */
@@ -725,6 +737,7 @@ static int pick_inner_cell(void) {
 void next_level(void) {
     g_game.level++;
     if (g_game.diff_index < 11) g_game.diff_index++;
+    advance_targets();
     if (g_game.selected_mode == 5) {
         int enabled[5], n = 0;
         for (int i = 0; i < 5; i++) if (cfg_get_byte(0x28 + i)) enabled[n++] = i;
@@ -733,7 +746,6 @@ void next_level(void) {
     } else {
         g_game.mode = g_game.selected_mode;
     }
-    advance_targets();
     /* 0xfb16: relation is forced to Greater Than only for Inequality with
        target 1; otherwise a new random relation is drawn even when the
        current board mode is not Inequality. */
@@ -762,7 +774,7 @@ void next_level(void) {
     if (g_pending_safe_count > 2) g_pending_safe_count = 2;
     int initially_active = nm_safe_zone_count[d];
     for (int i = 0; i < g_pending_safe_count; i++) {
-        int period = orig_ticks_to_60hz(nm_rand(0, 210) + 210);
+        int period = nm_rand(0, 210) + 210;
         g_pending_safe_period[i] = period;
         int active = (i < initially_active);
         g_pending_safe_active[i] = active;
@@ -860,7 +872,6 @@ static int load_scene_script(int scene_idx) {
 }
 
 static void start_level_cartoon(void) {
-    prepare_cartoon_order_101(g_game.level);
     int scene_idx = g_cartoon_order[g_cartoon_order_index];
     g_scene_pending_idx = scene_idx;
     g_scene_image = 2013 + scene_idx * 2;
@@ -893,6 +904,7 @@ void game_start(int mode) {
     g_game.diff_index = -1;
     g_game.pending_dir = -1;
     g_game.munch_cell = -1;
+    g_orig_tick_accum = 0.0;
     content_to_ranges();
     init_targets();
     /* Challenge selection happens once in next_level (0xfad9). */
@@ -1009,6 +1021,7 @@ void game_update(int ticks) {
         return;
     }
     if (g_game.paused || g_game.quit_confirm) return;
+    const double orig_per_frame = ORIGINAL_TICKS_PER_SECOND / 60.0;
     for (int tick = 0; tick < ticks; tick++) {
         if (g_game.message_timer > 0) g_game.message_timer--;
         if (g_msg_modal) continue;
@@ -1021,17 +1034,48 @@ void game_update(int ticks) {
             continue;
         }
         if (g_level_clear_pending) {
-            if (g_game.level_clear_timer > 0) g_game.level_clear_timer--;
-            if (g_game.level_clear_timer == 0) {
-                g_level_clear_pending = 0;
-                if (g_game.level % 3 == 0)
-                    start_level_cartoon();
-                else
+            /* Original 0xa183 queues screen action 6 (run on the next scheduler
+               service pass), which shuffles/reset the cartoon order and then
+               queues screen action 5 to start the next board on the following
+               pass.  Gameplay jobs are suspended meanwhile. */
+            input_take_pending();
+            double next_accum = g_orig_tick_accum + orig_per_frame;
+            int do_tick = (next_accum >= 1.0);
+            if (do_tick) g_orig_tick_accum = next_accum - 1.0;
+            else g_orig_tick_accum = next_accum;
+            if (g_game.level_clear_timer > 0) {
+                g_game.level_clear_timer--;
+                if (g_game.level_clear_timer == 1) {
+                    prepare_cartoon_order_101(g_game.level);
+                    if (g_game.level % 3 == 0) {
+                        g_level_clear_pending = 0;
+                        start_level_cartoon();
+                    }
+                } else if (g_game.level_clear_timer == 0) {
+                    g_level_clear_pending = 0;
                     next_level();
+                    /* Newly added jobs run in the same scheduler pass that
+                       resumed the game from screen action 5. */
+                    if (do_tick) scheduler_tick();
+                    else scheduler_event_tick();
+                }
             }
             continue;
         }
-        game_board_tick();
+        int pending = input_take_pending();
+        double next_accum = g_orig_tick_accum + orig_per_frame;
+        int do_tick = (next_accum >= 1.0);
+        if (pending && !do_tick) {
+            /* Original main loop service runs an event-mask pDoJobs pass as
+               soon as a key is queued, without waiting for a public PIT tick. */
+            scheduler_event_tick();
+        }
+        g_orig_tick_accum = next_accum;
+        while (g_orig_tick_accum >= 1.0) {
+            g_orig_tick_accum -= 1.0;
+            game_board_tick();
+            if (g_level_clear_pending) break;
+        }
     }
 }
 

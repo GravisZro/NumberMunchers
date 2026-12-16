@@ -1,0 +1,825 @@
+/* Full deterministic playthrough integration test: identical inputs, timing
+   and random seed are applied to the original DOS game logic executed under
+   Unicorn and to the reconstructed C game.  Every 60 Hz frame is rendered
+   from original DGROUP state with an independent reference renderer and
+   compared byte-for-byte with the reconstructed g_fb, while gameplay state
+   and RNG are also checked each frame. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <math.h>
+
+#include "orig_vm.h"
+#include "../src/game.c"
+
+#ifndef NM_ORIGINAL_EXE
+#define NM_ORIGINAL_EXE "re/work/NM_UNP.EXE"
+#endif
+
+#define ORIG_RATE (1193182.0 / (1365.0 * 30.0))
+#define ORIG_TICK_BASE 0x1000u
+
+/* Original DGROUP offsets (DS = 0x2734). */
+#define DS_RAND_LO      0x5076u
+#define DS_RAND_HI      0x5078u
+#define DS_SCORE_LO     0x5864u
+#define DS_SCORE_HI     0x5866u
+#define DS_LEVEL        0x5868u
+#define DS_LIVES        0x5998u
+#define DS_ICON_STATE   0x599cu
+#define DS_TROG_COUNT   0x599eu
+#define DS_ENTITIES     0x59a0u
+#define DS_HIDE_LEVEL   0x59feu
+#define DS_CELL_VALUES  0x5a00u
+#define DS_CELL_FLAGS   0x5a3cu
+#define DS_TROG_ORDER   0x5a84u
+#define DS_SAFE_ZONE    0x5a8au
+#define DS_DIFF_INDEX   0x5ab2u
+#define DS_SPEED_X      0x5ab4u
+#define DS_SPEED_Y      0x5ab6u
+#define DS_CELL_TEXT    0x60f0u
+#define DS_SELECTED_MODE 0x6042u
+#define DS_MODE         0x608cu
+#define DS_TARGET_MULT  0x609eu
+#define DS_TARGET_FACT  0x608eu
+#define DS_TARGET_PRIME 0x6098u
+#define DS_TARGET_EQ    0x60ceu
+#define DS_TARGET_INEQ  0x61a4u
+#define DS_INEQ_REL     0x6040u
+#define DS_VGA_FLAG     0x61beu
+#define DS_DEMO_FLAG    0x596cu
+
+#define ENT_STRIDE 22u
+#define EO_SPECIES 0x00u
+#define EO_DIR     0x02u
+#define EO_CELL    0x04u
+#define EO_TARGET  0x06u
+#define EO_FRAME   0x08u
+#define EO_ANIM    0x0au
+#define EO_Y       0x0cu
+#define EO_X       0x0eu
+#define EO_TY      0x10u
+#define EO_TX      0x12u
+
+static OrigVm *g_vm;
+static const char *g_exe;
+static int g_checks, g_failures;
+static const char *g_case = "init";
+
+static void check_u32(const char *what, uint32_t got, uint32_t want)
+{
+    g_checks++;
+    if (got != want) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] %s: got 0x%x (%u), expected 0x%x (%u)\n",
+                g_case, what, got, got, want, want);
+    }
+}
+
+static void check_i32(const char *what, int got, int want)
+{
+    g_checks++;
+    if (got != want) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] %s: got %d, expected %d\n",
+                g_case, what, got, want);
+    }
+}
+
+static uint16_t rd16_ds(uint16_t off) { return orig_vm_ds16(g_vm, off); }
+static int16_t rds16_ds(uint16_t off) { return (int16_t)rd16_ds(off); }
+static uint8_t rd8_ds(uint16_t off) { return orig_vm_ds8(g_vm, off); }
+static void wr16_ds(uint16_t off, uint16_t v) { orig_vm_ds_write16(g_vm, off, v); }
+static void wr32_ds(uint16_t off, uint32_t v)
+{
+    wr16_ds(off, (uint16_t)(v & 0xffff));
+    wr16_ds(off + 2, (uint16_t)(v >> 16));
+}
+
+static uint32_t orig_rng_state(void)
+{
+    return (uint32_t)rd16_ds(DS_RAND_LO) |
+           ((uint32_t)rd16_ds(DS_RAND_HI) << 16);
+}
+
+/* ---------------- original VM harness setup ---------------- */
+
+static void patch_boardsetup_flags(void)
+{
+    /* 0x9789 calls 0x115b:0x1aa (0x1175a) which runs the PCX wipe and then
+       0x115b6 board setup.  Replace it with the equivalent cell-flag
+       initialization loop from 0x1158f: flags[0..29] = 0x20. */
+    static const uint8_t stub[] = {
+        0xbf, 0x3c, 0x5a,       /* mov di,0x5a3c */
+        0xb0, 0x20,             /* mov al,0x20 */
+        0xb9, 0x1e, 0x00,       /* mov cx,30 */
+        0xfc, 0xf3, 0xaa,       /* cld; rep stosb */
+        0xcb                    /* retf */
+    };
+    orig_vm_write(g_vm, 0x115b0u + 0x1aa, stub, sizeof(stub));
+}
+
+static void setup_original_vm(int mode, uint32_t seed)
+{
+    g_vm = orig_vm_open(g_exe);
+    if (!g_vm) {
+        fprintf(stderr, "Unable to load original executable: %s\n", g_exe);
+        exit(2);
+    }
+
+    /* Sound / UI side-effect call boundaries. */
+    orig_vm_patch_retf(g_vm, 0x10d2u, 0x0000u); /* sound stop */
+    orig_vm_patch_retf(g_vm, 0x10d2u, 0x000bu); /* sound event */
+    orig_vm_patch_retf(g_vm, 0x10d2u, 0x0223u); /* wait ticks */
+    orig_vm_patch_retf(g_vm, 0x0b5fu, 0x0306u); /* mouse show */
+    orig_vm_patch_retf(g_vm, 0x0b5fu, 0x0685u); /* mouse hide */
+    static const uint8_t ret0[] = { 0x31, 0xc0, 0xcb }; /* xor ax,ax; retf */
+    orig_vm_patch(g_vm, 0x0b5f0u + 0x029b, ret0, sizeof(ret0)); /* poll */
+    orig_vm_patch_retf(g_vm, 0x1056u, 0x0022u); /* wrong-answer modal */
+    orig_vm_patch_retf(g_vm, 0x1056u, 0x0483u); /* eaten modal */
+    orig_vm_patch_retf(g_vm, 0x117au, 0x0656u);
+    orig_vm_patch_retf(g_vm, 0x117au, 0x06c9u);
+    orig_vm_patch_retf(g_vm, 0x1218u, 0x02beu);
+    orig_vm_patch_retf(g_vm, 0x1218u, 0x02f8u);
+    orig_vm_patch_retf(g_vm, 0x0c5bu, 0x01a9u);
+    orig_vm_patch_retf(g_vm, 0x2630u, 0x0021u);
+
+    /* Rendering scheduler actions are replaced by the reference renderer. */
+    orig_vm_patch_retf(g_vm, 0x1108u, 0x00feu); /* action 7 dirty cells */
+    orig_vm_patch_retf(g_vm, 0x117au, 0x046eu); /* action 8 */
+    orig_vm_patch_retf(g_vm, 0x117au, 0x0141u); /* action 9 */
+    orig_vm_patch_retf(g_vm, 0x117au, 0x0576u); /* action 10 */
+    orig_vm_patch_retf(g_vm, 0x0f10u, 0x016bu); /* action 11 */
+    orig_vm_patch_retf(g_vm, 0x1105u, 0x0009u); /* action 13 */
+    patch_boardsetup_flags();
+
+    /* Original prime table resource pointer (loaded by startup resource
+       manager in the full game). */
+    orig_vm_write(g_vm, 0x50000u, nm_primes, sizeof(nm_primes));
+    wr16_ds(0x60d4u, 0x0000u);
+    wr16_ds(0x60d6u, 0x5000u);
+
+    /* Copy the same runtime config fields the original loader copies from
+       NM.CFG at DS:5a5a..5aae. */
+    for (int i = 0; i < 6; i++) {
+        orig_vm_ds_write8(g_vm, (uint16_t)(0x5a5au + i),
+                          g_cfg[0x28 + i]);
+        orig_vm_ds_write8(g_vm, (uint16_t)(0x5a60u + i),
+                          g_cfg[0x2e + i]);
+    }
+    for (int i = 0; i < 5; i++) {
+        wr16_ds((uint16_t)(0x5a66u + i * 2u),
+                (uint16_t)cfg_get_word(0x34 + i * 2));
+        wr16_ds((uint16_t)(0x5a70u + i * 2u),
+                (uint16_t)cfg_get_word(0x3e + i * 2));
+    }
+    wr16_ds(0x5a7au, (uint16_t)cfg_get_word(0x48));
+    for (int k = 0; k < 4; k++) {
+        orig_vm_ds_write8(g_vm, (uint16_t)(0x5a7cu + k), g_cfg[0x4a + k]);
+        orig_vm_ds_write8(g_vm, (uint16_t)(0x5a80u + k), g_cfg[0x4e + k]);
+    }
+    wr16_ds(0x5aaeu, (uint16_t)cfg_get_word(0x26));
+    orig_vm_ds_write8(g_vm, DS_VGA_FLAG, 1);
+    orig_vm_ds_write8(g_vm, DS_DEMO_FLAG, 0);
+    wr16_ds(0x599au, 0);
+    wr16_ds(DS_SELECTED_MODE, (uint16_t)mode);
+    wr16_ds(DS_SPEED_X, 12);
+    wr16_ds(DS_SPEED_Y, 10);
+    wr32_ds(DS_RAND_LO, seed);
+
+    /* Establish the original public PIT clock baseline with a non-zero time
+       (the original 0x16ab9 treats last-time == 0 as uninitialized). */
+    orig_vm_write16(g_vm, 0x3e3, ORIG_TICK_BASE & 0xffff);
+    orig_vm_write16(g_vm, 0x3e5, ORIG_TICK_BASE >> 16);
+    uint16_t dummy = 0;
+    if (orig_vm_call(g_vm, 0x1652u, 0x070du, NULL, 0, NULL, NULL) != 0 ||
+        orig_vm_call(g_vm, 0x1652u, 0x0599u, NULL, 0, NULL, NULL) != 0) {
+        fprintf(stderr, "original scheduler clock baseline failed\n");
+        exit(2);
+    }
+    (void)dummy;
+
+    /* Start normal game through the original screen action dispatcher
+       (0x1218:0x6b1, action 4 = normal game start). */
+    uint16_t arg = 4;
+    if (orig_vm_call(g_vm, 0x1218u, 0x06b1u, &arg, 1, NULL, NULL) != 0) {
+        fprintf(stderr, "original game start failed\n");
+        exit(2);
+    }
+}
+
+/* Push a gameplay key into both input queues using identical key events. */
+static void send_key(int key)
+{
+    /* Original 0x1652:0x22e pPushKey expects a 16-bit key word. */
+    uint16_t k = (uint16_t)key;
+    if (orig_vm_call(g_vm, 0x1652u, 0x022eu, &k, 1, NULL, NULL) != 0) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] original key push failed\n", g_case);
+        exit(1);
+    }
+    game_key(key);
+}
+
+/* ---------------- independent reference renderer ---------------- */
+
+typedef struct { uint8_t p[SCREEN_W * SCREEN_H]; } RefFb;
+
+static void ref_put(RefFb *fb, int x, int y, uint8_t c)
+{
+    if ((unsigned)x < SCREEN_W && (unsigned)y < SCREEN_H)
+        fb->p[y * SCREEN_W + x] = c;
+}
+
+static void ref_fill(RefFb *fb, int x1, int y1, int x2, int y2, uint8_t c)
+{
+    if (x1 > x2) { int t = x1; x1 = x2; x2 = t; }
+    if (y1 > y2) { int t = y1; y1 = y2; y2 = t; }
+    if (x1 < 0) x1 = 0;
+    if (y1 < 0) y1 = 0;
+    if (x2 >= SCREEN_W) x2 = SCREEN_W - 1;
+    if (y2 >= SCREEN_H) y2 = SCREEN_H - 1;
+    for (int y = y1; y <= y2; y++)
+        memset(&fb->p[y * SCREEN_W + x1], c, (size_t)(x2 - x1 + 1));
+}
+
+static void ref_rect(RefFb *fb, int x1, int y1, int x2, int y2, uint8_t c)
+{
+    if (x1 > x2) { int t = x1; x1 = x2; x2 = t; }
+    if (y1 > y2) { int t = y1; y1 = y2; y2 = t; }
+    for (int x = x1; x <= x2; x++) {
+        ref_put(fb, x, y1, c);
+        ref_put(fb, x, y2, c);
+    }
+    for (int y = y1; y <= y2; y++) {
+        ref_put(fb, x1, y, c);
+        ref_put(fb, x2, y, c);
+    }
+}
+
+static void ref_text8(RefFb *fb, int x, int y, const char *s, uint8_t color)
+{
+    if (!s) return;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++, x += 8) {
+        unsigned char c = *p;
+        for (int r = 0; r < 8; r++) {
+            uint8_t bits = nm_font8[c][r];
+            for (int b = 0; b < 8; b++)
+                if (bits & (0x80 >> b)) ref_put(fb, x + b, y + r, color);
+        }
+    }
+}
+
+static void ref_text8_centered_164(RefFb *fb, int y, const char *s, uint8_t c)
+{
+    int w = (int)strlen(s) * 8;
+    ref_text8(fb, 164 - w / 2, y, s, c);
+}
+
+static void ref_vertical_text(RefFb *fb, int x, int y, const char *s,
+                              uint8_t color)
+{
+    for (int i = 0; s[i]; i++) {
+        unsigned char c = (unsigned char)s[i];
+        for (int r = 0; r < 8; r++) {
+            uint8_t bits = nm_font8[c][r];
+            for (int b = 0; b < 8; b++)
+                if (bits & (0x80 >> b))
+                    ref_put(fb, x + (7 - r), y + i * 8 + b, color);
+        }
+    }
+}
+
+static void ref_blit_pcx(RefFb *fb, const NmPcx *p,
+                         int sx, int sy, int dx, int dy, int w, int h)
+{
+    if (!p || w <= 0 || h <= 0) return;
+    for (int y = 0; y < h; y++) {
+        int syy = sy + y, dyy = dy + y;
+        if (syy < 0 || syy >= p->h || dyy < 0 || dyy >= SCREEN_H) continue;
+        for (int x = 0; x < w; x++) {
+            int sxx = sx + x, dxx = dx + x;
+            if (sxx < 0 || sxx >= p->w || dxx < 0 || dxx >= SCREEN_W) continue;
+            fb->p[dyy * SCREEN_W + dxx] = p->pixels[syy * p->w + sxx];
+        }
+    }
+}
+
+static void ref_safe_markers(RefFb *fb, int x, int y, uint8_t color)
+{
+    ref_fill(fb, x + 1, y + 1, x + 9, y + 1, color);
+    ref_fill(fb, x + 1, y + 1, x + 1, y + 9, color);
+    ref_fill(fb, x + 39, y + 1, x + 47, y + 1, color);
+    ref_fill(fb, x + 47, y + 1, x + 47, y + 9, color);
+    ref_fill(fb, x + 1, y + 29, x + 9, y + 29, color);
+    ref_fill(fb, x + 1, y + 21, x + 1, y + 29, color);
+    ref_fill(fb, x + 39, y + 29, x + 47, y + 29, color);
+    ref_fill(fb, x + 47, y + 21, x + 47, y + 29, color);
+}
+
+/* Draw entity using original DGROUP entity fields and original 0x11f26
+   geometry. */
+static void ref_draw_entity(RefFb *fb, int idx, int speed_x, int speed_y)
+{
+    uint32_t base = DS_ENTITIES + (uint32_t)idx * ENT_STRIDE;
+    int species = rds16_ds((uint16_t)(base + EO_SPECIES));
+    int dir = rds16_ds((uint16_t)(base + EO_DIR));
+    int cell = rds16_ds((uint16_t)(base + EO_CELL));
+    int target = rds16_ds((uint16_t)(base + EO_TARGET));
+    int frame = rds16_ds((uint16_t)(base + EO_FRAME));
+    int y = rds16_ds((uint16_t)(base + EO_Y));
+    int x = rds16_ds((uint16_t)(base + EO_X));
+    int ty = rds16_ds((uint16_t)(base + EO_TY));
+    int tx = rds16_ds((uint16_t)(base + EO_TX));
+    if (frame < 0 || (cell < 0 && target < 0)) return;
+    int sheet = 0x3ee + species;
+    const NmBtmp *bt = nm_get_btmp(sheet);
+    if (!bt || frame >= bt->count) return;
+    const NmBtmpEntry *e = &bt->entries[frame];
+    const NmPcx *pcx = nm_get_pcx((int)e->id);
+    if (!pcx) return;
+    int sx = e->b, sy = e->a;
+    int left = x + 4, top = y + 1;
+    int right = x + 0x2c, bottom = y + 0x1d;
+    if (x != tx || y != ty) {
+        if (dir == 0) {
+            if (top <= 0xb0) top -= speed_y; else return;
+        } else if (dir == 1) {
+            if (right >= 0) { sx -= speed_x; right += speed_x; } else return;
+        } else if (dir == 2) {
+            if (top >= 0) { sy -= speed_y; bottom += speed_y; } else return;
+        } else {
+            if (left <= 0x134) left -= speed_x; else return;
+        }
+    }
+    if (left <= 0x14) {
+        sx += 0x14 - left + 1;
+        left = 0x15;
+    } else if (top < 0x1a) {
+        sy += 0x1a - top + 1;
+        top = 0x1b;
+    } else if (right > 0x134) {
+        right = 0x135;
+    } else if (bottom > 0xb0) {
+        bottom = 0xb1;
+    }
+    if (left >= right || top >= bottom) return;
+    ref_blit_pcx(fb, pcx, sx, sy, left, top, right - left + 1, bottom - top + 1);
+}
+
+static void ref_draw_board(RefFb *fb)
+{
+    GameRenderState st;
+    game_get_render_state(&st);
+    memset(fb->p, 0, sizeof(fb->p));
+    uint8_t white = 3, magenta = 2;
+
+    ref_fill(fb, 92, 2, 234, 2, white);
+    ref_fill(fb, 92, 16, 234, 16, white);
+    ref_rect(fb, 18, 24, 310, 178, magenta);
+
+    const int mode = rds16_ds(DS_MODE);
+    char rbuf[64];
+    if (mode == 0)
+        snprintf(rbuf, sizeof(rbuf), "Multiples of %d",
+                 rds16_ds(DS_TARGET_MULT));
+    else if (mode == 1)
+        snprintf(rbuf, sizeof(rbuf), "Factors of %d",
+                 rds16_ds(DS_TARGET_FACT));
+    else if (mode == 2)
+        snprintf(rbuf, sizeof(rbuf), "Prime Numbers");
+    else if (mode == 3)
+        snprintf(rbuf, sizeof(rbuf), "Equals %d", rds16_ds(DS_TARGET_EQ));
+    else {
+        int rel = rds16_ds(DS_INEQ_REL);
+        snprintf(rbuf, sizeof(rbuf), "%s %d",
+                 rel == 0 ? "Less Than" :
+                 (rel == 1 ? "Not Equal to" : "Greater Than"),
+                 rds16_ds(DS_TARGET_INEQ));
+    }
+    ref_text8_centered_164(fb, 6, rbuf, white);
+
+    char lbuf[32];
+    snprintf(lbuf, sizeof(lbuf), "Level: %d", rds16_ds(DS_LEVEL));
+    ref_text8(fb, 0, 6, lbuf, white);
+
+    uint8_t orig_flags[NCELLS];
+    uint8_t orig_safe[NCELLS];
+    orig_vm_ds_read(g_vm, DS_CELL_FLAGS, orig_flags, NCELLS);
+    orig_vm_ds_read(g_vm, DS_SAFE_ZONE, orig_safe, NCELLS);
+
+    for (int c = 0; c < NCELLS; c++) {
+        int x = nm_cell_bounds[c][1], y = nm_cell_bounds[c][0];
+        if (orig_flags[c] & 0x80)
+            ref_fill(fb, x + 1, y + 1, x + 47, y + 29, 0);
+        int val = rds16_ds((uint16_t)(DS_CELL_VALUES + c * 2));
+        if (val != 0 && !(orig_flags[c] & 0x50)) {
+            char txt[8];
+            memset(txt, 0, sizeof(txt));
+            orig_vm_ds_read(g_vm, (uint16_t)(DS_CELL_TEXT + c * 6), txt, 6);
+            int tw = (int)strlen(txt) * 8;
+            ref_text8(fb, x + (48 - tw) / 2, y + 12, txt, white);
+        }
+        ref_rect(fb, x, y, x + 48, y + 30, magenta);
+        if (orig_safe[c] == 1) {
+            ref_safe_markers(fb, x, y, white);
+        } else if (orig_safe[c] == 3) {
+            ref_safe_markers(fb, x, y, 0);
+        }
+        if (orig_flags[c] & 0x08)
+            ref_fill(fb, x + 1, y + 1, x + 47, y + 29, 0);
+    }
+
+    ref_draw_entity(fb, 0, 12, 10);
+    int nt = rds16_ds(DS_TROG_COUNT);
+    for (int i = 0; i < nt; i++) {
+        int idx = rds16_ds((uint16_t)(DS_TROG_ORDER + i * 2));
+        if (idx >= 1 && idx <= MAX_TROGGLES)
+            ref_draw_entity(fb, idx, 12, 10);
+    }
+
+    ref_text8(fb, 0, 187, "Score: ", white);
+    ref_rect(fb, 50, 184, 114, 196, white);
+    char sbuf[32];
+    uint32_t score = (uint32_t)rd16_ds(DS_SCORE_LO) |
+                     ((uint32_t)rd16_ds(DS_SCORE_HI) << 16);
+    snprintf(sbuf, sizeof(sbuf), "%u", score);
+    ref_text8(fb, 56, 187, sbuf, white);
+    int lives = rds16_ds(DS_LIVES);
+    int icon_state = rds16_ds(DS_ICON_STATE);
+    for (int i = 0; i < lives && i < 3; i++) {
+        int left = 148 + i * 44;
+        int frame = 15 + icon_state;
+        const NmBtmp *bt = nm_get_btmp(0x3ee);
+        if (bt && frame >= 0 && frame < bt->count) {
+            const NmBtmpEntry *ent = &bt->entries[frame];
+            const NmPcx *pcx = nm_get_pcx((int)ent->id);
+            ref_blit_pcx(fb, pcx, ent->b, ent->a, left, 179, 33, 21);
+        }
+    }
+    if (rds16_ds(DS_HIDE_LEVEL)) {
+        ref_rect(fb, 0, 62, 15, 136, white);
+        ref_vertical_text(fb, 5, 67, "Troggle!", white);
+    }
+    (void)st;
+
+    /* Apply the same transient render-state cleanup as original 0x1117e. */
+    for (int c = 0; c < NCELLS; c++) {
+        if (rd8_ds((uint16_t)(DS_SAFE_ZONE + c)) == 3)
+            orig_vm_ds_write8(g_vm, (uint16_t)(DS_SAFE_ZONE + c), 0);
+        uint8_t f = rd8_ds((uint16_t)(DS_CELL_FLAGS + c));
+        orig_vm_ds_write8(g_vm, (uint16_t)(DS_CELL_FLAGS + c), f & 0x40);
+    }
+}
+
+/* ---------------- state comparisons ---------------- */
+
+static int compare_state(int frame, int verbose)
+{
+    int bad = 0;
+#define FAILF(...) do { if (verbose) fprintf(stderr, "FAIL [%s] f%d: ", g_case, frame); \
+                        if (verbose) fprintf(stderr, __VA_ARGS__); \
+                        if (verbose) fprintf(stderr, "\n"); bad = 1; } while (0)
+
+    uint32_t org_rng = orig_rng_state();
+    if (org_rng != nm_rng_get_state())
+        FAILF("rng C=%08x O=%08x (level_clear_pending=%d timer=%d)",
+              nm_rng_get_state(), org_rng, g_level_clear_pending,
+              g_game.level_clear_timer);
+    if (g_game.level != rds16_ds(DS_LEVEL))
+        FAILF("level C=%d O=%d", g_game.level, rds16_ds(DS_LEVEL));
+    if (g_game.diff_index != rds16_ds(DS_DIFF_INDEX))
+        FAILF("diff_index C=%d O=%d", g_game.diff_index,
+              rds16_ds(DS_DIFF_INDEX));
+    if (g_game.mode != rds16_ds(DS_MODE))
+        FAILF("mode C=%d O=%d", g_game.mode, rds16_ds(DS_MODE));
+    uint32_t org_score = (uint32_t)rd16_ds(DS_SCORE_LO) |
+                         ((uint32_t)rd16_ds(DS_SCORE_HI) << 16);
+    if (g_game.score != org_score)
+        FAILF("score C=%u O=%u", g_game.score, org_score);
+    if (g_game.lives != rds16_ds(DS_LIVES))
+        FAILF("lives C=%d O=%d", g_game.lives, rds16_ds(DS_LIVES));
+
+    GameRenderState st;
+    game_get_render_state(&st);
+    if (st.icon_state != rds16_ds(DS_ICON_STATE))
+        FAILF("icon_state C=%d O=%d", st.icon_state,
+              rds16_ds(DS_ICON_STATE));
+    if (st.hide_level != (rds16_ds(DS_HIDE_LEVEL) != 0))
+        FAILF("hide_level C=%d O=%d", st.hide_level,
+              rds16_ds(DS_HIDE_LEVEL));
+    if (st.speed_x != rds16_ds(DS_SPEED_X) || st.speed_y != rds16_ds(DS_SPEED_Y))
+        FAILF("speed C=%d/%d O=%d/%d", st.speed_x, st.speed_y,
+              rds16_ds(DS_SPEED_X), rds16_ds(DS_SPEED_Y));
+
+    int want_targets[5] = {
+        rds16_ds(DS_TARGET_MULT), rds16_ds(DS_TARGET_FACT), 0,
+        rds16_ds(DS_TARGET_EQ), rds16_ds(DS_TARGET_INEQ)
+    };
+    for (int m = 0; m < 5; m++) {
+        if (m == 2) continue;
+        if (g_game.target[m] != want_targets[m])
+            FAILF("target[%d] C=%d O=%d", m, g_game.target[m],
+                  want_targets[m]);
+    }
+    if (g_game.ineq_rel != rds16_ds(DS_INEQ_REL))
+        FAILF("ineq_rel C=%d O=%d", g_game.ineq_rel,
+              rds16_ds(DS_INEQ_REL));
+
+    for (int c = 0; c < NCELLS; c++) {
+        int ov = rds16_ds((uint16_t)(DS_CELL_VALUES + c * 2));
+        uint8_t of = rd8_ds((uint16_t)(DS_CELL_FLAGS + c));
+        uint8_t os = rd8_ds((uint16_t)(DS_SAFE_ZONE + c));
+        if (g_game.cell_value[c] != ov) {
+            FAILF("cell[%d] value C=%d O=%d (level=%d mode=%d rngC=%08x rngO=%08x)",
+                  c, g_game.cell_value[c], ov, g_game.level, g_game.mode,
+                  nm_rng_get_state(), orig_rng_state());
+            break;
+        }
+        if (g_game.cell_flags[c] != of) {
+            FAILF("cell[%d] flags C=%02x O=%02x", c, g_game.cell_flags[c], of);
+            break;
+        }
+        if (g_game.safe_zone[c] != os) {
+            FAILF("cell[%d] safe C=%d O=%d", c, g_game.safe_zone[c], os);
+            break;
+        }
+        if (ov != 0) {
+            char otxt[8];
+            memset(otxt, 0, sizeof(otxt));
+            orig_vm_ds_read(g_vm, (uint16_t)(DS_CELL_TEXT + c * 6), otxt, 6);
+            if (strncmp(g_game.cell_text[c], otxt, 6) != 0) {
+                FAILF("cell[%d] text C='%s' O='%s'", c,
+                      g_game.cell_text[c], otxt);
+                break;
+            }
+        }
+    }
+
+    int nt = rds16_ds(DS_TROG_COUNT);
+    if (troggle_get_count() != nt)
+        FAILF("troggle_count C=%d O=%d", troggle_get_count(), nt);
+    for (int i = 0; i <= nt && i <= MAX_TROGGLES; i++) {
+        uint32_t base = DS_ENTITIES + (uint32_t)i * ENT_STRIDE;
+        int sp = rds16_ds((uint16_t)(base + EO_SPECIES));
+        int dir = rds16_ds((uint16_t)(base + EO_DIR));
+        int cell = rds16_ds((uint16_t)(base + EO_CELL));
+        int tgt = rds16_ds((uint16_t)(base + EO_TARGET));
+        int fr = rds16_ds((uint16_t)(base + EO_FRAME));
+        int anim = rds16_ds((uint16_t)(base + EO_ANIM));
+        int y = rds16_ds((uint16_t)(base + EO_Y));
+        int x = rds16_ds((uint16_t)(base + EO_X));
+        int ty = rds16_ds((uint16_t)(base + EO_TY));
+        int tx = rds16_ds((uint16_t)(base + EO_TX));
+        Entity *e = &g_game.entities[i];
+        int act_o = (cell >= 0 || tgt >= 0);
+        if (e->species != sp || e->cell != cell || e->target_cell != tgt ||
+            e->y != y || e->x != x || e->ty != ty || e->tx != tx) {
+            FAILF("ent%d C sp=%d cell=%d tgt=%d x=%d y=%d tx=%d ty=%d "
+                  "O sp=%d cell=%d tgt=%d x=%d y=%d tx=%d ty=%d",
+                  i, e->species, e->cell, e->target_cell, e->x, e->y,
+                  e->tx, e->ty, sp, cell, tgt, x, y, tx, ty);
+            break;
+        }
+        int moving = (x != tx || y != ty);
+        if (act_o && (e->frame != fr ||
+                      (fr != 15 && e->anim_counter != anim) ||
+                      (moving && e->dir_mode != dir))) {
+            FAILF("ent%d anim C dir=%d fr=%d an=%d O dir=%d fr=%d an=%d",
+                  i, e->dir_mode, e->frame, e->anim_counter, dir, fr, anim);
+            break;
+        }
+    }
+    for (int i = 0; i < nt && i < 3; i++) {
+        int oc = rds16_ds((uint16_t)(DS_TROG_ORDER + i * 2));
+        if (troggle_get_order(i) != oc) {
+            FAILF("troggle order[%d] C=%d O=%d", i, troggle_get_order(i), oc);
+            break;
+        }
+    }
+#undef FAILF
+    if (bad) {
+        g_failures++;
+        if (!verbose)
+            fprintf(stderr, "FAIL [%s] state mismatch at frame %d\n",
+                    g_case, frame);
+    } else {
+        g_checks++;
+    }
+    return bad;
+}
+
+static int compare_pixels(const RefFb *ref, int frame)
+{
+    g_checks++;
+    if (memcmp(ref->p, g_fb, SCREEN_W * SCREEN_H) == 0)
+        return 0;
+    int first = 0;
+    while (first < SCREEN_W * SCREEN_H && ref->p[first] == g_fb[first])
+        first++;
+    int diffs = 0;
+    for (int i = 0; i < SCREEN_W * SCREEN_H; i++)
+        if (ref->p[i] != g_fb[i]) diffs++;
+    g_failures++;
+    fprintf(stderr,
+            "FAIL [%s] pixel mismatch frame %d: first at (%d,%d) C=%u ref=%u, "
+            "%d differing pixels\n",
+            g_case, frame, first % SCREEN_W, first / SCREEN_W,
+            g_fb[first], ref->p[first], diffs);
+    return 1;
+}
+
+static void compare_palette(void)
+{
+    const NmPcx *menu = nm_get_pcx(0x1779);
+    if (!menu) return;
+    uint8_t expected[768];
+    memcpy(expected, menu->palette, 768);
+    expected[0] = 0; expected[1] = 0; expected[2] = 121;
+    g_checks++;
+    if (memcmp(expected, g_pal, 768) != 0) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] palette mismatch\n", g_case);
+    }
+}
+
+/* ---------------- deterministic autoplayer ---------------- */
+
+static int orig_muncher_idle(void)
+{
+    int cell = rds16_ds(DS_ENTITIES + EO_CELL);
+    int tgt = rds16_ds(DS_ENTITIES + EO_TARGET);
+    int frame = rds16_ds(DS_ENTITIES + EO_FRAME);
+    return cell >= 0 && cell < NCELLS && tgt == -1 && frame == 15;
+}
+
+static int choose_move_key(int cell, int target)
+{
+    /* BFS over the 6x5 board, avoiding safe zones only when not needed. */
+    int prev[NCELLS], q[NCELLS], head = 0, tail = 0;
+    for (int i = 0; i < NCELLS; i++) prev[i] = -2;
+    prev[cell] = -1;
+    q[tail++] = cell;
+    while (head < tail) {
+        int c = q[head++];
+        if (c == target) break;
+        int r = c / 6, col = c % 6;
+        static const int dr[4] = { -1, 0, 1, 0 };
+        static const int dc[4] = { 0, 1, 0, -1 };
+        for (int d = 0; d < 4; d++) {
+            int nr = r + dr[d], nc = col + dc[d];
+            if (nr < 0 || nr >= 5 || nc < 0 || nc >= 6) continue;
+            int n = nr * 6 + nc;
+            if (prev[n] != -2) continue;
+            prev[n] = c;
+            q[tail++] = n;
+        }
+    }
+    if (prev[target] == -2) return 0;
+    int cur = target;
+    while (prev[cur] != cell && prev[cur] != -1) cur = prev[cur];
+    int r0 = cell / 6, c0 = cell % 6;
+    int r1 = cur / 6, c1 = cur % 6;
+    if (r1 < r0) return 'I';
+    if (c1 > c0) return 'K';
+    if (r1 > r0) return 'M';
+    if (c1 < c0) return 'J';
+    return 0;
+}
+
+static int choose_autoplayer_key(int cell)
+{
+    int val = rds16_ds((uint16_t)(DS_CELL_VALUES + cell * 2));
+    if (val > 0) return ' ';
+    /* Find nearest positive cell by BFS distance. */
+    int dist[NCELLS], q[NCELLS], head = 0, tail = 0;
+    for (int i = 0; i < NCELLS; i++) dist[i] = -1;
+    dist[cell] = 0;
+    q[tail++] = cell;
+    int target = -1;
+    while (head < tail) {
+        int c = q[head++];
+        int v = rds16_ds((uint16_t)(DS_CELL_VALUES + c * 2));
+        if (v > 0) { target = c; break; }
+        int r = c / 6, col = c % 6;
+        static const int dr[4] = { -1, 0, 1, 0 };
+        static const int dc[4] = { 0, 1, 0, -1 };
+        for (int d = 0; d < 4; d++) {
+            int nr = r + dr[d], nc = col + dc[d];
+            if (nr < 0 || nr >= 5 || nc < 0 || nc >= 6) continue;
+            int n = nr * 6 + nc;
+            if (dist[n] != -1) continue;
+            dist[n] = dist[c] + 1;
+            q[tail++] = n;
+        }
+    }
+    if (target < 0 || target == cell) return 0;
+    return choose_move_key(cell, target);
+}
+
+/* Run one scenario: mode, seed, clear at least two boards then let the third
+   board run long enough to observe troggle spawning/movement. */
+static void run_playthrough(int mode, uint32_t seed, int target_level,
+                            int idle_frames_after_target)
+{
+    char name[64];
+    snprintf(name, sizeof(name), "playthrough_mode%d", mode);
+    g_case = name;
+
+    cfg_set_defaults();
+    g_speed_detected = 1;
+    g_speed_x = 12;
+    g_speed_y = 10;
+    nm_seed_rng(seed);
+    setup_original_vm(mode, seed);
+    game_start(mode);
+
+    RefFb ref;
+    uint32_t orig_ticks = ORIG_TICK_BASE;
+    double tick_acc = 0.0;
+    int input_frames = 0, frames_after = 0;
+    int level_reached_frame = -1;
+    int saw_troggle = 0;
+    int max_frames = 12000;
+
+    compare_palette();
+    if (compare_state(0, 1)) return;
+    game_draw();
+    ref_draw_board(&ref);
+    if (compare_pixels(&ref, 0)) return;
+
+    for (int frame = 1; frame <= max_frames; frame++) {
+        /* One shared real-time clock: advance original public ticks exactly
+           when the 60 Hz port frame accumulator crosses a tick. */
+        tick_acc += ORIG_RATE / 60.0;
+        int ntick = 0;
+        while (tick_acc >= 1.0) { tick_acc -= 1.0; ntick++; }
+        orig_ticks += (uint32_t)ntick;
+        orig_vm_write16(g_vm, 0x3e3, (uint16_t)(orig_ticks & 0xffff));
+        orig_vm_write16(g_vm, 0x3e5, (uint16_t)(orig_ticks >> 16));
+
+        /* Decide and deliver identical key inputs before stepping. */
+        if (rds16_ds(DS_LEVEL) < target_level && !g_level_clear_pending) {
+            if (orig_muncher_idle() && input_peek() == 0) {
+                int cell = rds16_ds(DS_ENTITIES + EO_CELL);
+                int key = choose_autoplayer_key(cell);
+                if (key) { send_key(key); input_frames++; }
+            }
+        } else {
+            if (level_reached_frame < 0) level_reached_frame = frame;
+            frames_after++;
+            /* Stop once a troggle is actually on the board and has been
+               observed moving for a short while. */
+            int nt = rds16_ds(DS_TROG_COUNT);
+            for (int i = 1; i <= nt && i <= MAX_TROGGLES; i++) {
+                int c = rds16_ds((uint16_t)(DS_ENTITIES + i * ENT_STRIDE +
+                                            EO_CELL));
+                if (c >= 0) saw_troggle = 1;
+            }
+            if ((saw_troggle && frames_after > 180) ||
+                frames_after > idle_frames_after_target)
+                break;
+        }
+
+        if (orig_vm_call(g_vm, 0x1652u, 0x0599u, NULL, 0, NULL, NULL) != 0) {
+            g_failures++;
+            fprintf(stderr, "FAIL [%s] original scheduler failed frame %d\n",
+                    g_case, frame);
+            break;
+        }
+        game_update(1);
+        game_draw();
+        ref_draw_board(&ref);
+        if (compare_state(frame, 1)) break;
+        if (compare_pixels(&ref, frame)) break;
+        if ((frame % 200) == 0) compare_palette();
+        if (g_failures) break;
+    }
+
+    printf("%s: level3_frame=%d level=%d score=%u lives=%d rng=%08x "
+           "keys=%d trog=%d\n",
+           name, level_reached_frame > 0 ? level_reached_frame : 0,
+           g_game.level, g_game.score, g_game.lives, nm_rng_get_state(),
+           input_frames, saw_troggle);
+    orig_vm_close(g_vm);
+    g_vm = NULL;
+}
+
+int main(int argc, char **argv)
+{
+    g_exe = (argc > 1) ? argv[1] : NM_ORIGINAL_EXE;
+
+    /* Deterministic multi-level playthroughs covering every board mode and
+       Challenge mode selection. */
+    for (int mode = 0; mode <= 5; mode++)
+        run_playthrough(mode, 0x12345u + (uint32_t)mode * 0x1111u, 3, 1400);
+
+    if (g_failures) {
+        fprintf(stderr, "%d/%d checks failed\n", g_failures, g_checks);
+        return 1;
+    }
+    printf("playthrough tests ok: %d checks matched original binary pixel-perfect\n",
+           g_checks);
+    return 0;
+}

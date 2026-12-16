@@ -3,8 +3,9 @@
 static int g_event_flag[8];
 static int g_input_queue[16];
 static int g_q_head, g_q_tail, g_q_count;
+static int g_input_pending;
 
-void input_clear(void) { g_q_head = g_q_tail = g_q_count = 0; }
+void input_clear(void) { g_q_head = g_q_tail = g_q_count = 0; g_input_pending = 0; }
 
 void input_push(int key) {
     if (g_q_count >= 10) return;
@@ -12,6 +13,16 @@ void input_push(int key) {
     g_q_tail = (g_q_tail + 1) % 10;
     g_q_count++;
     g_event_flag[1] = 1;
+    /* Original pPushKey (0x1674e) also sets the scheduler pending word
+       DS:0x2bf2 so the next service call runs an event-mask job pass even
+       when no public PIT tick has elapsed. */
+    g_input_pending = 1;
+}
+
+int input_take_pending(void) {
+    int p = g_input_pending;
+    g_input_pending = 0;
+    return p;
 }
 
 int input_peek(void) {
