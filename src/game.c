@@ -24,6 +24,8 @@ Game g_game;
 static int g_icon_state;       /* 0x599c: 1..3 for HUD life icon animation */
 static int g_hide_level;       /* 0x59fe */
 static int g_level_clear_pending;
+static int g_level_clear_stage;
+static int g_level_clear_wait_ticks;
 /* Modal explanation screen (0x10582 / 0x109e3): gameplay pauses until
    SPACE/ENTER, matching "Press SPACE BAR to continue." */
 static int g_msg_modal;
@@ -219,6 +221,8 @@ int board_clear_check_a183(void) {
     }
     if (!g_game.game_over && !g_level_clear_pending) {
         g_level_clear_pending = 1;
+        g_level_clear_stage = 0;
+        g_level_clear_wait_ticks = 0;
         g_game.level_clear_timer = 2;
         sound_event(15); /* 0xa1c4: ordinary board completion cue */
     }
@@ -689,6 +693,9 @@ static void start_level_jobs(int start_cell) {
     g_game.entity_count = nt + 1;
     for (int i = 0; i < 3; i++)
         troggle_set_order(i, i + 1);
+    /* Original 0x8eef first selects species for all Troggles (0x8f1e loop),
+       then draws the spawn/speed timers and installs their jobs in a second
+       loop (0x8fb2). */
     for (int i = 1; i <= nt; i++) {
         Entity *t = &g_game.entities[i];
         memset(t, 0, sizeof(*t));
@@ -697,7 +704,6 @@ static void start_level_jobs(int start_cell) {
         t->target_cell = -1;
         t->frame = -1;
         t->dir_mode = 0;
-        /* species weights: 0x5be indexed by diff_index * 10 bytes / 5 words */
         int weights[5];
         for (int k = 0; k < 5; k++)
             weights[k] = nm_species_weights[d][k];
@@ -708,11 +714,13 @@ static void start_level_jobs(int start_cell) {
         }
         if (sp < 1 || sp > 5) sp = 1;
         t->species = sp;
-        int speed = nm_troggle_speed[d] + nm_rand(0, 90);
-        job_add(i, 1, 1, 2, speed, speed, 0);
     }
     for (int i = nt + 1; i <= MAX_TROGGLES; i++)
         memset(&g_game.entities[i], 0, sizeof(Entity));
+    for (int i = 1; i <= nt; i++) {
+        int speed = nm_troggle_speed[d] + nm_rand(0, 90);
+        job_add(i, 1, 1, 2, speed, speed, 0);
+    }
 
     /* 0x9856: demo setup adds the 20-byte job at DS:0730 (id 7, selector 5),
        mask 2, initial 30 public PIT ticks. */
@@ -743,6 +751,9 @@ static int pick_inner_cell(void) {
 }
 
 void next_level(void) {
+    g_level_clear_pending = 0;
+    g_level_clear_stage = 0;
+    g_level_clear_wait_ticks = 0;
     g_game.level++;
     if (g_game.diff_index < 11) g_game.diff_index++;
     advance_targets();
@@ -1028,31 +1039,41 @@ void game_update(int ticks) {
             continue;
         }
         if (g_level_clear_pending) {
-            /* Original 0xa183 queues screen action 6 (run on the next scheduler
-               service pass), which shuffles/reset the cartoon order and then
-               queues screen action 5 to start the next board on the following
-               pass.  Gameplay jobs are suspended meanwhile. */
+            /* Original 0xa183 queues screen action 6; action 6 blocks in
+               0x10d2:0x223(15) until the public PIT clock is strictly past
+               start+15 (16 tick transitions), then 0x1243e clears events and
+               0xf101 shuffles/resets the cartoon order and queues screen
+               action 5 for the following service pass. Gameplay jobs are
+               suspended throughout. */
             input_take_pending();
             double next_accum = g_orig_tick_accum + orig_per_frame;
             int do_tick = (next_accum >= 1.0);
             if (do_tick) g_orig_tick_accum = next_accum - 1.0;
             else g_orig_tick_accum = next_accum;
-            if (g_game.level_clear_timer > 0) {
-                g_game.level_clear_timer--;
-                if (g_game.level_clear_timer == 1) {
+            if (g_level_clear_stage == 0) {
+                g_level_clear_stage = 1;
+                g_level_clear_wait_ticks = 16;
+            } else if (g_level_clear_stage == 1) {
+                if (do_tick && g_level_clear_wait_ticks > 0)
+                    g_level_clear_wait_ticks--;
+                if (g_level_clear_wait_ticks == 0) {
                     prepare_cartoon_order_101(g_game.level);
                     if (g_game.level % 3 == 0) {
                         g_level_clear_pending = 0;
+                        g_level_clear_stage = 0;
                         start_level_cartoon();
+                    } else {
+                        g_level_clear_stage = 2;
                     }
-                } else if (g_game.level_clear_timer == 0) {
-                    g_level_clear_pending = 0;
-                    next_level();
-                    /* Newly added jobs run in the same scheduler pass that
-                       resumed the game from screen action 5. */
-                    if (do_tick) scheduler_tick();
-                    else scheduler_event_tick();
                 }
+            } else {
+                g_level_clear_pending = 0;
+                g_level_clear_stage = 0;
+                next_level();
+                /* The service pass after the blocking wait sees the elapsed
+                   tick delta and runs a full pDoJobs pass, processing the
+                   newly installed board jobs once in the same pass. */
+                scheduler_tick();
             }
             continue;
         }

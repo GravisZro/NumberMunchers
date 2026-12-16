@@ -50,6 +50,14 @@
 #define DS_VGA_FLAG     0x61beu
 #define DS_DEMO_FLAG    0x596cu
 
+/* DGROUP scratch cells used by modal/UI stubs in the VM harness. */
+#define SCRATCH_EATEN_EXCL   0x7000u
+#define SCRATCH_EATEN_SPECIES 0x7002u
+#define SCRATCH_MODAL_WRONG  0x7004u
+#define SCRATCH_MODAL_EATEN  0x7006u
+#define SCRATCH_GAME_OVER    0x7008u
+#define SCRATCH_WAIT_ACTION6 0x700au
+
 #define ENT_STRIDE 22u
 #define EO_SPECIES 0x00u
 #define EO_DIR     0x02u
@@ -145,7 +153,7 @@ static void patch_boardsetup_flags(void)
     orig_vm_write(g_vm, 0x115b0u + 0x1aa, stub, sizeof(stub));
 }
 
-static void setup_original_vm(int mode, uint32_t seed)
+static void setup_original_vm_action(int mode, uint32_t seed, int action)
 {
     g_vm = orig_vm_open(g_exe);
     if (!g_vm) {
@@ -161,14 +169,56 @@ static void setup_original_vm(int mode, uint32_t seed)
     orig_vm_patch_retf(g_vm, 0x0b5fu, 0x0685u); /* mouse hide */
     static const uint8_t ret0[] = { 0x31, 0xc0, 0xcb }; /* xor ax,ax; retf */
     orig_vm_patch(g_vm, 0x0b5f0u + 0x029b, ret0, sizeof(ret0)); /* poll */
-    orig_vm_patch_retf(g_vm, 0x1056u, 0x0022u); /* wrong-answer modal */
-    orig_vm_patch_retf(g_vm, 0x1056u, 0x0483u); /* eaten modal */
+    /* Wrong-answer modal: record that it was entered, return immediately
+       (test holds the modal state externally). */
+    static const uint8_t wrong_modal_stub[] = {
+        0xc6, 0x06, 0x04, 0x70, 0x01, /* mov byte [0x7004],1 */
+        0xcb                          /* retf */
+    };
+    orig_vm_patch(g_vm, 0x1056u * 16u + 0x0022u, wrong_modal_stub,
+                  sizeof(wrong_modal_stub));
+    /* Eaten modal: record species arg, perform original random(0,5)
+       exclamation selection, record result, mark entered, return. */
+    static const uint8_t eaten_modal_stub[] = {
+        0x55,                         /* push bp */
+        0x89, 0xe5,                   /* mov bp,sp */
+        0x8b, 0x46, 0x06,             /* mov ax,[bp+6] */
+        0xa3, 0x02, 0x70,             /* mov [0x7002],ax */
+        0xb8, 0x05, 0x00,             /* mov ax,5 */
+        0x50,                         /* push ax */
+        0x31, 0xc0,                   /* xor ax,ax */
+        0x50,                         /* push ax */
+        0x9a, 0x44, 0x08, 0x7e, 0x0a, /* call far 0x0a7e:0x0844 */
+        0x83, 0xc4, 0x04,             /* add sp,4 */
+        0xa3, 0x00, 0x70,             /* mov [0x7000],ax */
+        0xc6, 0x06, 0x06, 0x70, 0x01, /* mov byte [0x7006],1 */
+        0x5d,                         /* pop bp */
+        0xcb                          /* retf */
+    };
+    orig_vm_patch(g_vm, 0x1056u * 16u + 0x0483u, eaten_modal_stub,
+                  sizeof(eaten_modal_stub));
+    /* Original game-over/attract-complete entry records entry only. */
+    static const uint8_t game_over_stub[] = {
+        0xc6, 0x06, 0x08, 0x70, 0x01, /* mov byte [0x7008],1 */
+        0xcb                          /* retf */
+    };
+    orig_vm_patch(g_vm, 0x088b2u, game_over_stub, sizeof(game_over_stub));
+    /* Defer original screen action 6 (0x12a52) into the harness so the
+       blocking 15-tick wait can be modeled across 60 Hz frames. */
+    static const uint8_t action6_stub[] = {
+        0xc6, 0x06, 0x0a, 0x70, 0x01, /* mov byte [0x700a],1 */
+        0xe9, 0x07, 0x00              /* jmp 0x12a61 epilogue */
+    };
+    orig_vm_patch(g_vm, 0x12a52u, action6_stub, sizeof(action6_stub));
     orig_vm_patch_retf(g_vm, 0x117au, 0x0656u);
     orig_vm_patch_retf(g_vm, 0x117au, 0x06c9u);
     orig_vm_patch_retf(g_vm, 0x1218u, 0x02beu);
     orig_vm_patch_retf(g_vm, 0x1218u, 0x02f8u);
     orig_vm_patch_retf(g_vm, 0x0c5bu, 0x01a9u);
     orig_vm_patch_retf(g_vm, 0x2630u, 0x0021u);
+    orig_vm_patch_retf(g_vm, 0x0bc9u, 0x020au); /* config save on demo entry */
+    orig_vm_patch_retf(g_vm, 0x11e9u, 0x0000u); /* BTMP frame load */
+    orig_vm_patch_retf(g_vm, 0x11e9u, 0x0055u); /* BTMP frame unload */
 
     /* Rendering scheduler actions are replaced by the reference renderer. */
     orig_vm_patch_retf(g_vm, 0x1108u, 0x00feu); /* action 7 dirty cells */
@@ -225,13 +275,18 @@ static void setup_original_vm(int mode, uint32_t seed)
     }
     (void)dummy;
 
-    /* Start normal game through the original screen action dispatcher
-       (0x1218:0x6b1, action 4 = normal game start). */
-    uint16_t arg = 4;
+    /* Start through the original screen action dispatcher
+       (0x1218:0x6b1; action 4 = normal game, action 2 = demo). */
+    uint16_t arg = (uint16_t)action;
     if (orig_vm_call(g_vm, 0x1218u, 0x06b1u, &arg, 1, NULL, NULL) != 0) {
         fprintf(stderr, "original game start failed\n");
         exit(2);
     }
+}
+
+static void setup_original_vm(int mode, uint32_t seed)
+{
+    setup_original_vm_action(mode, seed, 4);
 }
 
 /* Push a gameplay key into both input queues using identical key events. */
@@ -393,6 +448,74 @@ static void ref_draw_entity(RefFb *fb, int idx, int speed_x, int speed_y)
     ref_blit_pcx(fb, pcx, sx, sy, left, top, right - left + 1, bottom - top + 1);
 }
 
+static void ref_draw_modal(RefFb *fb)
+{
+    int is_wrong = rd8_ds(SCRATCH_MODAL_WRONG) != 0;
+    int is_eaten = rd8_ds(SCRATCH_MODAL_EATEN) != 0;
+    if (!is_wrong && !is_eaten) return;
+    const uint8_t white = 3;
+    int base = rd8_ds(DS_DEMO_FLAG) ? 0x5d : 0x58;
+    ref_fill(fb, 21, 87, 307, 115, 0);
+    ref_rect(fb, 21, 87, 307, 115, white);
+    if (is_eaten) {
+        static const char *excl[5] = {
+            "Yikes", "Oops", "Aargh", "Oh, Oh", "Rats"
+        };
+        int ei = rds16_ds(SCRATCH_EATEN_EXCL);
+        int sp = rds16_ds(SCRATCH_EATEN_SPECIES);
+        if (ei < 0 || ei > 4) ei = 0;
+        const char *spname = "normalus";
+        if (sp >= 1 && sp <= 5) spname = nm_species_names[sp - 1];
+        char l1[96], l2[96];
+        snprintf(l1, sizeof(l1), "%s! You were eaten by a", excl[ei]);
+        snprintf(l2, sizeof(l2), "Trogglus %s.", spname);
+        ref_text8_centered_164(fb, base, l1, white);
+        ref_text8_centered_164(fb, base + 10, l2, white);
+        ref_text8_centered_164(fb, base + 20,
+                               "Press SPACE BAR to continue", white);
+        return;
+    }
+    /* Wrong-answer modal: original job 4 extra holds the dead cell. */
+    int dead_cell = 0;
+    for (int qi = 0; qi < NM_JOB_COUNT; qi++) {
+        uint8_t jb[20];
+        orig_vm_ds_read(g_vm, (uint16_t)(0x2c16u + qi * 20), jb, 20);
+        int id = jb[0] | (jb[1] << 8);
+        if (id == 4) {
+            dead_cell = jb[16] | (jb[17] << 8);
+            break;
+        }
+    }
+    int val = rds16_ds(0x59b4u);
+    int mode = rds16_ds(DS_MODE);
+    char line[192];
+    if (mode == 0 || mode == 1) {
+        int shown = -val;
+        snprintf(line, sizeof(line), "%d is not a %s of %d.", shown,
+                 mode == 0 ? "multiple" : "factor",
+                 mode == 0 ? rds16_ds(DS_TARGET_MULT)
+                           : rds16_ds(DS_TARGET_FACT));
+        ref_text8_centered_164(fb, base + 5, line, white);
+    } else if (mode == 3 || mode == 4) {
+        static const unsigned char ops[4] = { 0x02, 0x04, 0x06, 0x08 };
+        int a = rds16_ds((uint16_t)(0x5f8cu + dead_cell * 2));
+        int b = rds16_ds((uint16_t)(0x5fc8u + dead_cell * 2));
+        int op = rds16_ds((uint16_t)(0x6044u + dead_cell * 2)) & 3;
+        int result = -val - 1;
+        char expr[64];
+        snprintf(expr, sizeof(expr), "%d%c%d", a, (char)ops[op], b);
+        snprintf(line, sizeof(line), "Oops!  \"%s=%d\"", expr, result);
+        ref_text8_centered_164(fb, base + 5, line, white);
+    } else {
+        int shown = -val;
+        snprintf(line, sizeof(line), "The number \"%d\" is not prime.",
+                 shown);
+        ref_text8_centered_164(fb, base + 5, line, white);
+    }
+    ref_text8_centered_164(fb, base + 20,
+                           "Press SPACE BAR to continue", white);
+}
+
 static void ref_draw_board(RefFb *fb)
 {
     GameRenderState st;
@@ -425,9 +548,14 @@ static void ref_draw_board(RefFb *fb)
     }
     ref_text8_centered_164(fb, 6, rbuf, white);
 
-    char lbuf[32];
-    snprintf(lbuf, sizeof(lbuf), "Level: %d", rds16_ds(DS_LEVEL));
-    ref_text8(fb, 0, 6, lbuf, white);
+    int demo = rd8_ds(DS_DEMO_FLAG) != 0;
+    if (demo) {
+        ref_text8(fb, 30, 6, "Demo", white);
+    } else {
+        char lbuf[32];
+        snprintf(lbuf, sizeof(lbuf), "Level: %d", rds16_ds(DS_LEVEL));
+        ref_text8(fb, 0, 6, lbuf, white);
+    }
 
     uint8_t orig_flags[NCELLS];
     uint8_t orig_safe[NCELLS];
@@ -464,23 +592,29 @@ static void ref_draw_board(RefFb *fb)
             ref_draw_entity(fb, idx, 12, 10);
     }
 
-    ref_text8(fb, 0, 187, "Score: ", white);
-    ref_rect(fb, 50, 184, 114, 196, white);
-    char sbuf[32];
-    uint32_t score = (uint32_t)rd16_ds(DS_SCORE_LO) |
-                     ((uint32_t)rd16_ds(DS_SCORE_HI) << 16);
-    snprintf(sbuf, sizeof(sbuf), "%u", score);
-    ref_text8(fb, 56, 187, sbuf, white);
-    int lives = rds16_ds(DS_LIVES);
-    int icon_state = rds16_ds(DS_ICON_STATE);
-    for (int i = 0; i < lives && i < 3; i++) {
-        int left = 148 + i * 44;
-        int frame = 15 + icon_state;
-        const NmBtmp *bt = nm_get_btmp(0x3ee);
-        if (bt && frame >= 0 && frame < bt->count) {
-            const NmBtmpEntry *ent = &bt->entries[frame];
-            const NmPcx *pcx = nm_get_pcx((int)ent->id);
-            ref_blit_pcx(fb, pcx, ent->b, ent->a, left, 179, 33, 21);
+    if (demo) {
+        const char *prompt = "Press a key for Muncher Menu";
+        int dw = (int)strlen(prompt) * 8;
+        ref_text8(fb, 160 - dw / 2, 187, prompt, white);
+    } else {
+        ref_text8(fb, 0, 187, "Score: ", white);
+        ref_rect(fb, 50, 184, 114, 196, white);
+        char sbuf[32];
+        uint32_t score = (uint32_t)rd16_ds(DS_SCORE_LO) |
+                         ((uint32_t)rd16_ds(DS_SCORE_HI) << 16);
+        snprintf(sbuf, sizeof(sbuf), "%u", score);
+        ref_text8(fb, 56, 187, sbuf, white);
+        int lives = rds16_ds(DS_LIVES);
+        int icon_state = rds16_ds(DS_ICON_STATE);
+        for (int i = 0; i < lives && i < 3; i++) {
+            int left = 148 + i * 44;
+            int frame = 15 + icon_state;
+            const NmBtmp *bt = nm_get_btmp(0x3ee);
+            if (bt && frame >= 0 && frame < bt->count) {
+                const NmBtmpEntry *ent = &bt->entries[frame];
+                const NmPcx *pcx = nm_get_pcx((int)ent->id);
+                ref_blit_pcx(fb, pcx, ent->b, ent->a, left, 179, 33, 21);
+            }
         }
     }
     if (rds16_ds(DS_HIDE_LEVEL)) {
@@ -496,6 +630,7 @@ static void ref_draw_board(RefFb *fb)
         uint8_t f = rd8_ds((uint16_t)(DS_CELL_FLAGS + c));
         orig_vm_ds_write8(g_vm, (uint16_t)(DS_CELL_FLAGS + c), f & 0x40);
     }
+    ref_draw_modal(fb);
 }
 
 /* ---------------- state comparisons ---------------- */
@@ -546,6 +681,52 @@ static int compare_state(int frame, int verbose)
     if (st.hide_level != (rds16_ds(DS_HIDE_LEVEL) != 0))
         FAILF("hide_level C=%d O=%d", st.hide_level,
               rds16_ds(DS_HIDE_LEVEL));
+    {
+        int wrong = rd8_ds(SCRATCH_MODAL_WRONG) != 0;
+        int eaten = rd8_ds(SCRATCH_MODAL_EATEN) != 0;
+        if (wrong || eaten) {
+            if (!st.msg_modal)
+                FAILF("modal active in original but not C (wrong=%d eaten=%d)",
+                      wrong, eaten);
+            else if (eaten) {
+                int sp = rds16_ds(SCRATCH_EATEN_SPECIES);
+                int ei = rds16_ds(SCRATCH_EATEN_EXCL);
+                if (st.msg_kind != 1 || st.msg_species != sp ||
+                    st.msg_excl != ei)
+                    FAILF("eaten modal C kind=%d sp=%d ex=%d O sp=%d ex=%d",
+                          st.msg_kind, st.msg_species, st.msg_excl, sp, ei);
+            } else {
+                int dead = 0;
+                for (int qi = 0; qi < NM_JOB_COUNT; qi++) {
+                    uint8_t jb[20];
+                    orig_vm_ds_read(g_vm, (uint16_t)(0x2c16u + qi * 20),
+                                    jb, 20);
+                    if ((jb[0] | (jb[1] << 8)) == 4) {
+                        dead = jb[16] | (jb[17] << 8);
+                        break;
+                    }
+                }
+                int val = rds16_ds(0x59b4u);
+                int mode = rds16_ds(DS_MODE);
+                int shown = (mode >= 3) ? (-val - 1) : -val;
+                int oa = rds16_ds((uint16_t)(0x5f8cu + dead * 2));
+                int ob = rds16_ds((uint16_t)(0x5fc8u + dead * 2));
+                int oop = rds16_ds((uint16_t)(0x6044u + dead * 2));
+                if (st.msg_kind != 0 || st.msg_value != shown ||
+                    st.msg_result != shown || g_game.munch_cell != dead ||
+                    (mode >= 3 &&
+                     (st.msg_expr_a != oa || st.msg_expr_b != ob ||
+                      st.msg_expr_op != oop)))
+                    FAILF("wrong modal C kind=%d val=%d res=%d cell=%d "
+                          "expr=%d,%d,%d O val=%d cell=%d expr=%d,%d,%d",
+                          st.msg_kind, st.msg_value, st.msg_result,
+                          g_game.munch_cell, st.msg_expr_a, st.msg_expr_b,
+                          st.msg_expr_op, shown, dead, oa, ob, oop);
+            }
+        } else if (st.msg_modal) {
+            FAILF("C modal active without original modal entry");
+        }
+    }
     if (st.speed_x != rds16_ds(DS_SPEED_X) || st.speed_y != rds16_ds(DS_SPEED_Y))
         FAILF("speed C=%d/%d O=%d/%d", st.speed_x, st.speed_y,
               rds16_ds(DS_SPEED_X), rds16_ds(DS_SPEED_Y));
@@ -869,6 +1050,8 @@ static void run_playthrough(int mode, uint32_t seed, int target_level,
     int level_reached_frame = -1;
     int saw_troggle = 0;
     int target_start_score = 0, target_munched = 0;
+    int wait_action6 = 0;
+    uint32_t wait_action6_start = 0;
     int max_frames = 12000;
 
     compare_palette();
@@ -945,11 +1128,29 @@ static void run_playthrough(int mode, uint32_t seed, int target_level,
                 break;
         }
 
-        if (orig_vm_call(g_vm, 0x1652u, 0x0599u, NULL, 0, NULL, NULL) != 0) {
+        if (wait_action6) {
+            if (orig_ticks < wait_action6_start + 16u) {
+                /* Original action 6 is blocked inside wait15: no service
+                   passes or gameplay updates run. */
+            } else {
+                wait_action6 = 0;
+                orig_vm_ds_write8(g_vm, SCRATCH_WAIT_ACTION6, 0);
+                if (orig_vm_call(g_vm, 0x1218u, 0x02beu, NULL, 0, NULL, NULL) != 0 ||
+                    orig_vm_call(g_vm, 0x0f10u, 0x0001u, NULL, 0, NULL, NULL) != 0) {
+                    g_failures++;
+                    fprintf(stderr, "FAIL [%s] original action6 completion failed frame %d\n",
+                            g_case, frame);
+                    break;
+                }
+            }
+        } else if (orig_vm_call(g_vm, 0x1652u, 0x0599u, NULL, 0, NULL, NULL) != 0) {
             g_failures++;
             fprintf(stderr, "FAIL [%s] original scheduler failed frame %d\n",
                     g_case, frame);
             break;
+        } else if (rd8_ds(SCRATCH_WAIT_ACTION6)) {
+            wait_action6 = 1;
+            wait_action6_start = orig_ticks;
         }
         game_update(1);
         game_draw();
@@ -969,6 +1170,273 @@ static void run_playthrough(int mode, uint32_t seed, int target_level,
     g_vm = NULL;
 }
 
+static int choose_click_negative(int cell)
+{
+    int val = rds16_ds((uint16_t)(DS_CELL_VALUES + cell * 2));
+    if (val < 0) return cell;
+    int dist[NCELLS], q[NCELLS], head = 0, tail = 0;
+    for (int i = 0; i < NCELLS; i++) dist[i] = -1;
+    dist[cell] = 0;
+    q[tail++] = cell;
+    while (head < tail) {
+        int c = q[head++];
+        if (rds16_ds((uint16_t)(DS_CELL_VALUES + c * 2)) < 0) return c;
+        int r = c / 6, col = c % 6;
+        static const int dr[4] = { -1, 0, 1, 0 };
+        static const int dc[4] = { 0, 1, 0, -1 };
+        for (int d = 0; d < 4; d++) {
+            int nr = r + dr[d], nc = col + dc[d];
+            if (nr < 0 || nr >= 5 || nc < 0 || nc >= 6) continue;
+            int n = nr * 6 + nc;
+            if (dist[n] != -1) continue;
+            dist[n] = dist[c] + 1;
+            q[tail++] = n;
+        }
+    }
+    return -1;
+}
+
+static void clear_original_modal_flags(void)
+{
+    orig_vm_ds_write8(g_vm, SCRATCH_MODAL_WRONG, 0);
+    orig_vm_ds_write8(g_vm, SCRATCH_MODAL_EATEN, 0);
+    orig_vm_ds_write8(g_vm, SCRATCH_GAME_OVER, 0);
+}
+
+static void flow_render_compare(RefFb *ref, int frame)
+{
+    game_draw();
+    ref_draw_board(ref);
+    compare_state(frame, 1);
+    compare_pixels(ref, frame);
+    compare_palette();
+}
+
+/* Trigger wrong-answer modals, hold each modal for a couple of frames,
+   dismiss it identically, and verify respawn plus the final game-over entry
+   when three lives have been lost. */
+static void run_wrong_modal_flow(int mode, uint32_t seed)
+{
+    char name[64];
+    snprintf(name, sizeof(name), "modal_wrong_mode%d", mode);
+    g_case = name;
+    apply_cfg_variant(0);
+    g_speed_detected = 1;
+    g_speed_x = 12;
+    g_speed_y = 10;
+    nm_seed_rng(seed);
+    setup_original_vm(mode, seed);
+    game_start(mode);
+
+    RefFb ref;
+    double tick_acc = 0.0;
+    uint32_t orig_ticks = ORIG_TICK_BASE;
+    int modal_count = 0;
+    int hold = 0;
+    int modal_active = 0;
+    int max_frames = 12000;
+
+    flow_render_compare(&ref, 0);
+    for (int frame = 1; frame <= max_frames && !g_failures; frame++) {
+        if (modal_active) {
+            flow_render_compare(&ref, frame);
+            if (g_failures) break;
+            hold++;
+            if (hold >= 2) {
+                if (modal_count >= 4) break;
+                game_key(K_SPACE);
+                orig_vm_ds_write8(g_vm, SCRATCH_MODAL_WRONG, 0);
+                orig_vm_ds_write8(g_vm, SCRATCH_MODAL_EATEN, 0);
+                modal_active = 0;
+                hold = 0;
+            }
+            continue;
+        }
+
+        tick_acc += ORIG_RATE / 60.0;
+        int ntick = 0;
+        while (tick_acc >= 1.0) { tick_acc -= 1.0; ntick++; }
+        orig_ticks += (uint32_t)ntick;
+        orig_vm_write16(g_vm, 0x3e3, (uint16_t)(orig_ticks & 0xffff));
+        orig_vm_write16(g_vm, 0x3e5, (uint16_t)(orig_ticks >> 16));
+
+        if (orig_muncher_idle() && !input_has_key()) {
+            int cell = rds16_ds(DS_ENTITIES + EO_CELL);
+            int target = choose_click_negative(cell);
+            if (target >= 0) send_mouse_click(target);
+        }
+        if (orig_vm_call(g_vm, 0x1652u, 0x0599u, NULL, 0, NULL, NULL) != 0) {
+            g_failures++;
+            fprintf(stderr, "FAIL [%s] scheduler failed frame %d\n",
+                    g_case, frame);
+            break;
+        }
+        game_update(1);
+        flow_render_compare(&ref, frame);
+        if (g_failures) break;
+        if (game_msg_modal_active()) {
+            modal_count++;
+            modal_active = 1;
+            hold = 0;
+            if (modal_count == 4) {
+                check_i32("final wrong modal game-over original flag",
+                          rd8_ds(SCRATCH_GAME_OVER) != 0, 1);
+                check_i32("final wrong modal lives negative",
+                          g_game.lives, -1);
+            }
+        }
+    }
+    check_i32("wrong modal count", modal_count, 4);
+    printf("%s: modals=%d lives=%d rng=%08x\n", g_case, modal_count,
+           g_game.lives, nm_rng_get_state());
+    (void)clear_original_modal_flags;
+    orig_vm_close(g_vm);
+    g_vm = NULL;
+}
+
+/* Wait for the first troggle to enter, steer the muncher onto it with mouse
+   clicks to trigger the chomp/eaten modal, verify modal state/pixels, dismiss
+   it, and let the muncher respawn. */
+static void run_eaten_modal_flow(void)
+{
+    g_case = "modal_eaten";
+    apply_cfg_variant(0);
+    g_speed_detected = 1;
+    g_speed_x = 12;
+    g_speed_y = 10;
+    uint32_t seed = 0x12345u;
+    nm_seed_rng(seed);
+    setup_original_vm(0, seed);
+    game_start(0);
+
+    RefFb ref;
+    double tick_acc = 0.0;
+    uint32_t orig_ticks = ORIG_TICK_BASE;
+    int saw_troggle = 0;
+    int modal_count = 0;
+    int hold = 0;
+    int modal_active = 0;
+    int post_dismiss = -1;
+    int last_frame = 0;
+    int max_frames = 12000;
+
+    flow_render_compare(&ref, 0);
+    for (int frame = 1; frame <= max_frames && !g_failures; frame++) {
+        last_frame = frame;
+        if (modal_active) {
+            flow_render_compare(&ref, frame);
+            if (g_failures) break;
+            hold++;
+            if (hold >= 2) {
+                game_key(K_SPACE);
+                orig_vm_ds_write8(g_vm, SCRATCH_MODAL_WRONG, 0);
+                orig_vm_ds_write8(g_vm, SCRATCH_MODAL_EATEN, 0);
+                modal_active = 0;
+                hold = 0;
+                post_dismiss = 0;
+            }
+            continue;
+        }
+        if (post_dismiss >= 0) {
+            if (post_dismiss >= 350) break;
+        }
+
+        tick_acc += ORIG_RATE / 60.0;
+        int ntick = 0;
+        while (tick_acc >= 1.0) { tick_acc -= 1.0; ntick++; }
+        orig_ticks += (uint32_t)ntick;
+        orig_vm_write16(g_vm, 0x3e3, (uint16_t)(orig_ticks & 0xffff));
+        orig_vm_write16(g_vm, 0x3e5, (uint16_t)(orig_ticks >> 16));
+
+        int trog_cell = rds16_ds((uint16_t)(DS_ENTITIES + 1 * ENT_STRIDE +
+                                            EO_CELL));
+        if (trog_cell >= 0) saw_troggle = 1;
+        if (saw_troggle && post_dismiss < 0 && trog_cell >= 0 &&
+            orig_muncher_idle() && !input_has_key()) {
+            send_mouse_click(trog_cell);
+        }
+        if (orig_vm_call(g_vm, 0x1652u, 0x0599u, NULL, 0, NULL, NULL) != 0) {
+            g_failures++;
+            fprintf(stderr, "FAIL [%s] scheduler failed frame %d\n",
+                    g_case, frame);
+            break;
+        }
+        game_update(1);
+        flow_render_compare(&ref, frame);
+        if (g_failures) break;
+        if (game_msg_modal_active() && modal_count == 0) {
+            modal_count++;
+            modal_active = 1;
+            hold = 0;
+        }
+        if (post_dismiss >= 0) post_dismiss++;
+    }
+    check_i32("eaten modal count", modal_count, 1);
+    printf("%s: modals=%d lives=%d saw=%d frame=%d mcell=%d tcell=%d tjob=%d rng=%08x\n",
+           g_case, modal_count, g_game.lives, saw_troggle, last_frame,
+           (int)g_game.entities[0].cell,
+           (int)rds16_ds((uint16_t)(DS_ENTITIES + EO_CELL)),
+           job_find(1) ? job_find(1)->arg : -1,
+           nm_rng_get_state());
+    orig_vm_close(g_vm);
+    g_vm = NULL;
+}
+
+/* Start demo through original screen action 2 / C game_start_demo and verify
+   generated board, challenge component selection, demo controller decisions,
+   munch/movement state, jobs, RNG and pixels until the first terminal event. */
+static void run_demo_flow(void)
+{
+    g_case = "demo_flow";
+    apply_cfg_variant(0);
+    g_speed_detected = 1;
+    g_speed_x = 12;
+    g_speed_y = 10;
+    uint32_t seed = 0x5555u;
+    nm_seed_rng(seed);
+    setup_original_vm_action(0, seed, 2);
+    game_start_demo();
+
+    RefFb ref;
+    double tick_acc = 0.0;
+    uint32_t orig_ticks = ORIG_TICK_BASE;
+    int last_frame = 0;
+    int ended = 0;
+    int max_frames = 6000;
+
+    flow_render_compare(&ref, 0);
+    for (int frame = 1; frame <= max_frames && !g_failures; frame++) {
+        last_frame = frame;
+        tick_acc += ORIG_RATE / 60.0;
+        int ntick = 0;
+        while (tick_acc >= 1.0) { tick_acc -= 1.0; ntick++; }
+        orig_ticks += (uint32_t)ntick;
+        orig_vm_write16(g_vm, 0x3e3, (uint16_t)(orig_ticks & 0xffff));
+        orig_vm_write16(g_vm, 0x3e5, (uint16_t)(orig_ticks >> 16));
+
+        if (orig_vm_call(g_vm, 0x1652u, 0x0599u, NULL, 0, NULL, NULL) != 0) {
+            g_failures++;
+            fprintf(stderr, "FAIL [%s] scheduler failed frame %d\n",
+                    g_case, frame);
+            break;
+        }
+        game_update(1);
+        flow_render_compare(&ref, frame);
+        if (g_failures) break;
+        if (game_msg_modal_active() ||
+            rd8_ds(SCRATCH_MODAL_WRONG) || rd8_ds(SCRATCH_MODAL_EATEN) ||
+            rd8_ds(SCRATCH_GAME_OVER) || game_attract_phase() != ATTRACT_BOARD) {
+            ended = 1;
+            break;
+        }
+    }
+    check_i32("demo reached terminal event", ended, 1);
+    printf("%s: frame=%d mode=%d level=%d rng=%08x\n", g_case, last_frame,
+           g_game.mode, g_game.level, nm_rng_get_state());
+    orig_vm_close(g_vm);
+    g_vm = NULL;
+}
+
 int main(int argc, char **argv)
 {
     g_exe = (argc > 1) ? argv[1] : NM_ORIGINAL_EXE;
@@ -982,6 +1450,12 @@ int main(int argc, char **argv)
     for (int mode = 0; mode <= 4; mode++)
         run_playthrough(mode, 0x22222u + (uint32_t)mode * 0x2223u, 3, 1400,
                         0, 1);
+    run_wrong_modal_flow(0, 0x12345u);
+    run_wrong_modal_flow(1, 0x12345u + 0x101u);
+    run_wrong_modal_flow(3, 0x12345u + 0x303u);
+    run_wrong_modal_flow(4, 0x12345u + 0x404u);
+    run_eaten_modal_flow();
+    run_demo_flow();
 
     if (g_failures) {
         fprintf(stderr, "%d/%d checks failed\n", g_failures, g_checks);

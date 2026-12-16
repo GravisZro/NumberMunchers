@@ -5,6 +5,7 @@
 #include "job.h"
 #include "event.h"
 #include "sound.h"
+#include "scheduler.h"
 #include <string.h>
 
 /* Attract/demo mode state. */
@@ -14,6 +15,9 @@ static int g_attract_timer;
 static int g_attract_wipe_frame;
 static int g_attract_wipe_collision;
 static int g_attract_wipe_steps;
+static double g_attract_tick_accum;
+
+#define ORIGINAL_TICKS_PER_SECOND (1193182.0 / (1365.0 * 30.0))
 
 static void attract_begin_hall_transition(int collision);
 
@@ -39,8 +43,12 @@ void attract_controller_85c1(void) {
         return;
     }
     if (val < 0) {
-        if (nm_rand(0, 10) == 0) input_push(' ');
-        return;
+        if (nm_rand(0, 10) == 0) {
+            input_push(' ');
+            return;
+        }
+        /* Otherwise original 0x8614 falls through into 0x8623 and chooses a
+           direction toward an adjacent positive cell. */
     }
     int initial = nm_rand(0, 4);
     int chosen = -1;
@@ -66,6 +74,7 @@ static void game_start_demo_internal(int first_board) {
     g_attract_timer = 0;
     g_attract_wipe_frame = 0;
     g_attract_wipe_collision = 0;
+    g_attract_tick_accum = 0.0;
     game_reset_attract_flags();
     g_game.selected_mode = 5; /* Challenge-like component selection */
     g_game.mode = 0;
@@ -119,7 +128,7 @@ static void attract_begin_hall_transition(int collision) {
 void attract_update(int ticks) {
     for (int tick = 0; tick < ticks; tick++) {
         switch (g_attract_phase) {
-        case ATTRACT_BOARD:
+        case ATTRACT_BOARD: {
             if (g_game.message_timer > 0) g_game.message_timer--;
             if (game_msg_modal_active() || g_game.game_over) {
                 g_attract_wipe_collision =
@@ -128,8 +137,19 @@ void attract_update(int ticks) {
                 g_attract_timer = orig_ticks_to_60hz(150);
                 break;
             }
-            game_board_tick();
+            /* Demo gameplay jobs advance at the original public PIT tick rate
+               with immediate pending event passes, exactly like the normal
+               game update path. */
+            int pending = input_take_pending();
+            double next_accum = g_attract_tick_accum +
+                                ORIGINAL_TICKS_PER_SECOND / 60.0;
+            int do_tick = (next_accum >= 1.0);
+            if (pending && !do_tick) scheduler_event_tick();
+            if (do_tick) g_attract_tick_accum = next_accum - 1.0;
+            else g_attract_tick_accum = next_accum;
+            if (do_tick) game_board_tick();
             break;
+        }
         case ATTRACT_FEEDBACK:
             if (g_game.message_timer > 0) g_game.message_timer--;
             if (--g_attract_timer <= 0) {

@@ -412,3 +412,18 @@ playthrough test now also compares expression operand/op arrays, saved cells,
 selected mode, munch value, all three troggle order slots, and gameplay job
 slots/reload/count/extra fields, and adds a mouse-input scenario plus
 difficulty-preset/sequence-mode scenarios (38,568 pixel/state checks).
+
+Expanded full parity tests cover the remaining original flow paths:
+wrong-answer modals in numeric/equality/inequality modes through four lost
+lives and game-over entry (modal fields and modal pixels checked against
+original DGROUP/state), eaten-by-troggle modal/species/exclamation RNG and
+respawn, and the attract/demo board from screen action 2 through demo
+controller decisions, challenge component selection, munching, movement and
+terminal event. The playthrough harness also models the original blocking
+`0x10d2:0x223(15)` board-clear wait in screen action 6 across 60 Hz frames,
+including the deferred `0x1243e`/`0xf101` completion and the post-wait full
+scheduler pass; C board-clear timing now matches this 16-tick wait. Demo
+gameplay job timing was aligned to the public PIT schedule with pending
+event passes, demo troggle species/speed RNG order was corrected to the
+original two-loop form, and the demo controller's negative-cell fallthrough
+to direction selection was restored.

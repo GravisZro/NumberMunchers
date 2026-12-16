@@ -113,6 +113,7 @@ if(NM_BUILD_TESTS AND NOT MINGW)
     target_compile_definitions(nm_playthrough_tests PRIVATE
       NM_ORIGINAL_EXE="${CMAKE_CURRENT_SOURCE_DIR}/re/work/NM_UNP.EXE")
     add_test(NAME nm_playthrough_tests COMMAND nm_playthrough_tests)
+    add_test(NAME nm_selftest COMMAND nmunchers --selftest)
   else()
     message(STATUS "Unicorn not found; gameplay comparison tests disabled")
   endif()
