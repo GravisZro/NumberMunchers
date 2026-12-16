@@ -29,7 +29,8 @@ typedef enum {
     ST_OPT_CALIBRATE,
     ST_GAME,
     ST_NAME_ENTRY,
-    ST_PLAY_AGAIN
+    ST_PLAY_AGAIN,
+    ST_OPT_ERASE_MODE
 } AppState;
 
 /* UI state */

@@ -68,6 +68,17 @@ static int g_hof_highlight = -1;
 static int g_hof_highlight_mode = -1;
 static int g_hall_wait_space = 0;
 static int g_cfg_save_error = 0;
+/* Options -> Erase Hall of Fame per-mode entry editor (0x0a20:0x0f1). */
+static int g_erase_mode = 0;
+static HofEntry g_erase_entries[HOF_MAX];
+static int g_erase_entry_count = 0;
+static int g_erase_entry_sel = 0;
+static int g_erase_all_yes = 0;
+
+#define ERASE_SELECT_Y0 73
+#define ERASE_SELECT_STEP 11
+#define ERASE_ENTRY_Y0 42
+#define ERASE_ENTRY_STEP 11
 
 static const char *main_menu_items[5] = {
     " Play Number Munchers ", " Hall of Fame ", " Information ", " Options ", " Quit "
@@ -401,9 +412,31 @@ void ui_enter_option_content(void) {
 void ui_enter_option_erase(void) {
     g_erase_confirm = 0;
     g_erase_target = -1;
+    g_erase_all_yes = 0;
     build_mode_list();
     g_opt_sub_sel = 0;
     g_state = ST_OPT_ERASE;
+}
+
+static void ui_enter_option_erase_mode(int mode) {
+    if (mode < 0 || mode >= 6) mode = 0;
+    g_erase_mode = mode;
+    g_erase_entry_count = 0;
+    hof_load_mode(mode, g_erase_entries, &g_erase_entry_count);
+    g_erase_entry_sel = 0;
+    g_state = ST_OPT_ERASE_MODE;
+}
+
+static void erase_mode_delete_selected(void) {
+    if (g_erase_entry_sel < 0 || g_erase_entry_sel >= g_erase_entry_count)
+        return;
+    for (int i = g_erase_entry_sel; i + 1 < g_erase_entry_count; i++)
+        g_erase_entries[i] = g_erase_entries[i + 1];
+    g_erase_entry_count--;
+    memset(&g_erase_entries[g_erase_entry_count], 0, sizeof(HofEntry));
+    if (g_erase_entry_sel >= g_erase_entry_count && g_erase_entry_count > 0)
+        g_erase_entry_sel = g_erase_entry_count - 1;
+    if (g_erase_entry_sel < 0) g_erase_entry_sel = 0;
 }
 
 void ui_enter_option_password(void) {
@@ -906,21 +939,72 @@ static void draw_option_content(void) {
 
 static void draw_option_erase(void) {
     clear_screen_black();
+    if (g_erase_target == 99) {
+        /* 0x14f02: Erase ALL confirmation screen with the long warning and
+           generic Yes/No selector (initial selection No). */
+        draw_text_box(0x48, 0, 3, 0, 3, "Erase Hall of Fame: ALL lists");
+        draw_text_box(0x04, 172, 3, 0, 3,
+            "Use Arrows to move, then press Enter.\nEscape: Cancel\n");
+        static const char *warn[5] = {
+            "You are about to PERMANENTLY delete ALL",
+            "of the entries from ALL of the Hall of ",
+            "Fame lists.",
+            "",
+            "Do you really want to do this?"
+        };
+        for (int i = 0; i < 5; i++) {
+            if (!warn[i][0]) continue;
+            int w = (int)strlen(warn[i]) * 8;
+            gfx_draw_text((320 - w) / 2, 46 + i * 10, warn[i], ui_fg(), 8);
+        }
+        draw_list_item(115, 120, " Yes ", 1, 0, g_erase_all_yes == 1);
+        draw_list_item(165, 120, " No ", 2, 0, g_erase_all_yes == 0);
+        return;
+    }
     draw_text_box(0x48, 0, 3, 0, 3, "Select Hall of Fame");
     gfx_draw_text(5, 41, "Choose a Hall of Fame to erase:", ui_fg(), 8);
     draw_text_box(0x04, 172, 3, 0, 3,
         "Use Arrows to move, then press Enter.\nEscape: Options Menu\n");
-    for (int i = 0; i < g_mode_count; i++) {
-        int y = 73 + i * 11;
-        draw_list_item(80, y, nm_mode_names[g_mode_list[i]], i + 1, 1,
-                       (g_opt_sub_sel == i && g_erase_target < 0));
+    /* The original list table DS:0x4e8 always contains all six modes (not
+       just the enabled subset) followed by the dynamically supplied
+       " Erase ALL Lists " entry at index 7 (1-based). */
+    for (int i = 0; i < 6; i++) {
+        int y = ERASE_SELECT_Y0 + i * ERASE_SELECT_STEP;
+        draw_list_item(80, y, nm_mode_names[i], i + 1, 1,
+                       (g_opt_sub_sel == i));
     }
-    int y = 73 + g_mode_count * 11;
-    draw_list_item(80, y, " Erase ALL Lists ", g_mode_count + 1, 1,
-                   (g_opt_sub_sel == g_mode_count && g_erase_target < 0));
-    if (g_erase_target >= 0) {
-        gfx_draw_text(80, 150, "Are you sure? (Y/N)", ui_fg(), 8);
+    int yall = ERASE_SELECT_Y0 + 6 * ERASE_SELECT_STEP;
+    draw_list_item(80, yall, " Erase ALL Lists ", 7, 1,
+                   (g_opt_sub_sel == 6));
+}
+
+static void draw_option_erase_mode(void) {
+    /* 0x0a20:0x0f1 per-mode Hall of Fame entry deletion screen. */
+    clear_screen_black();
+    char title[64];
+    const char *mn = nm_mode_names[g_erase_mode];
+    char clean[32]; int n = 0;
+    for (const char *p = mn; *p && n < 31; p++)
+        if (*p != ' ') clean[n++] = *p;
+    clean[n] = 0;
+    snprintf(title, sizeof(title), "Erase Hall of Fame: %s", clean);
+    draw_text_box(0x48, 0, 3, 0, 3, title);
+    if (g_erase_entry_count == 0) {
+        draw_text_box(0x140, 70, 3, 0, 3,
+            "There are currently no entries in the\nHall of Fame.");
+        return;
     }
+    for (int i = 0; i < g_erase_entry_count; i++) {
+        int y = ERASE_ENTRY_Y0 + i * ERASE_ENTRY_STEP;
+        char item[64];
+        snprintf(item, sizeof(item), " %s ", g_erase_entries[i].name);
+        draw_list_item(50, y, item, i + 1, 1,
+                       (g_erase_entry_sel == i));
+    }
+    draw_text_box(0x04, 172, 3, 0, 3,
+        "Use arrows to move, Space Bar to delete.\n"
+        "Press Enter to accept changes.\n"
+        "Escape: Cancel changes\n");
 }
 
 static void draw_option_password(void) {
@@ -1047,6 +1131,7 @@ void ui_draw(void) {
     case ST_OPT_DIFFICULTY: draw_option_difficulty(); break;
     case ST_OPT_CONTENT: draw_option_content(); break;
     case ST_OPT_ERASE: draw_option_erase(); break;
+    case ST_OPT_ERASE_MODE: draw_option_erase_mode(); break;
     case ST_OPT_PASSWORD: draw_option_password(); break;
     case ST_OPT_PASSWORD_PROMPT: draw_option_password_prompt(); break;
     case ST_OPT_CALIBRATE: draw_option_calibrate(); break;
@@ -1443,26 +1528,59 @@ void ui_key(int key) {
         update_content_from_keys(key);
         break;
     case ST_OPT_ERASE:
-        if (g_erase_target >= 0) {
-            if (key == 'y' || key == 'Y') {
-                if (g_erase_target == 99) hof_clear_all();
-                else if (g_erase_target >= 0 && g_erase_target < 6)
-                    hof_clear_mode(g_erase_target);
-                ui_save_cfg();
-                ui_enter_options();
-            } else if (key == 'n' || key == 'N' || key == K_ESC) {
+        if (g_erase_target == 99) {
+            if (key == K_LEFT || key == 'y' || key == 'Y') {
+                g_erase_all_yes = 1;
+            } else if (key == K_RIGHT || key == 'n' || key == 'N') {
+                g_erase_all_yes = 0;
+            } else if (key == K_ESC) {
                 g_erase_target = -1;
+                g_erase_all_yes = 0;
+            } else if (key == K_ENTER || key == K_SPACE) {
+                if (g_erase_all_yes == 1) {
+                    hof_clear_all();
+                    ui_save_cfg();
+                    g_erase_target = -1;
+                    g_erase_all_yes = 0;
+                    ui_enter_options();
+                } else {
+                    g_erase_target = -1;
+                    g_erase_all_yes = 0;
+                }
             }
             break;
         }
-        if (key == K_UP) g_opt_sub_sel = (g_opt_sub_sel + g_mode_count) % (g_mode_count + 1);
-        else if (key == K_DOWN) g_opt_sub_sel = (g_opt_sub_sel + 1) % (g_mode_count + 1);
+        if (key == K_UP) g_opt_sub_sel = (g_opt_sub_sel + 6) % 7;
+        else if (key == K_DOWN) g_opt_sub_sel = (g_opt_sub_sel + 1) % 7;
         else if (key == K_ENTER || key == K_SPACE) {
-            if (g_opt_sub_sel < g_mode_count)
-                g_erase_target = g_mode_list[g_opt_sub_sel];
-            else
+            if (g_opt_sub_sel < 6) {
+                ui_enter_option_erase_mode(g_opt_sub_sel);
+            } else {
                 g_erase_target = 99;
+                g_erase_all_yes = 0;
+            }
         } else if (key == K_ESC) ui_enter_options();
+        break;
+    case ST_OPT_ERASE_MODE:
+        if (g_erase_entry_count == 0) {
+            /* Empty HOF message is followed by a key wait and return. */
+            ui_enter_option_erase();
+        } else if (key == K_UP) {
+            if (g_erase_entry_sel > 0) g_erase_entry_sel--;
+        } else if (key == K_DOWN) {
+            if (g_erase_entry_sel + 1 < g_erase_entry_count)
+                g_erase_entry_sel++;
+        } else if (key == K_SPACE || key == 0xfb) {
+            erase_mode_delete_selected();
+        } else if (key == K_ENTER) {
+            hof_save_mode(g_erase_mode, g_erase_entries,
+                          g_erase_entry_count);
+            ui_save_cfg();
+            ui_enter_option_erase();
+        } else if (key == K_ESC) {
+            /* Cancel discards the working list. */
+            ui_enter_option_erase();
+        }
         break;
     case ST_OPT_PASSWORD: {
         char *field = g_pw_editing_hint ? g_pw_hint_draft : g_pw_draft;
@@ -1750,18 +1868,31 @@ void ui_mouse_click(int x, int y) {
         }
         break;
     case ST_OPT_ERASE:
-        if (g_erase_target < 0) {
-            for (int i = 0; i <= g_mode_count; i++) {
-                int yy = 73 + i * 11;
+        if (g_erase_target == 99) {
+            if (y >= 118 && y <= 131) {
+                if (x >= 112 && x <= 158) ui_key('y');
+                else if (x >= 162 && x <= 210) ui_key('n');
+            }
+        } else {
+            for (int i = 0; i < 7; i++) {
+                int yy = ERASE_SELECT_Y0 + i * ERASE_SELECT_STEP;
                 if (y >= yy - 2 && y <= yy + 9 && x >= 76 && x <= 300) {
                     g_opt_sub_sel = i;
                     ui_key(K_ENTER);
                     return;
                 }
             }
-        } else if (y >= 146 && y <= 160) {
-            if (x >= 76 && x <= 130) ui_key('y');
-            else if (x >= 140 && x <= 200) ui_key('n');
+        }
+        break;
+    case ST_OPT_ERASE_MODE:
+        if (g_erase_entry_count > 0) {
+            for (int i = 0; i < g_erase_entry_count; i++) {
+                int yy = ERASE_ENTRY_Y0 + i * ERASE_ENTRY_STEP;
+                if (y >= yy - 2 && y <= yy + 9 && x >= 46 && x <= 300) {
+                    g_erase_entry_sel = i;
+                    return;
+                }
+            }
         }
         break;
     case ST_OPT_CONTENT:

@@ -296,11 +296,107 @@ static void test_password_flow(void)
     if (oldcwd[0]) { if (chdir(oldcwd) != 0) { /* ignore */ } }
 }
 
+static void test_erase_hof_flow(void)
+{
+    char oldcwd[512];
+    if (!getcwd(oldcwd, sizeof(oldcwd))) oldcwd[0] = 0;
+    if (chdir("/tmp/opencode") != 0) { /* ignore */ }
+
+    snprintf(t_case, sizeof(t_case), "erase_hof_flow");
+    cfg_set_defaults();
+    hof_clear_all();
+    hof_insert_mode(0, "Alice", 100);
+    hof_insert_mode(0, "Bob", 200);
+    HofEntry list[HOF_MAX];
+    int count = 0;
+    hof_load_mode(0, list, &count);
+    check_i32("initial mode0 HOF count", count, 2);
+
+    ui_enter_option_erase();
+    check_i32("erase selection state", g_state, ST_OPT_ERASE);
+    /* Navigation covers all six modes + Erase ALL Lists. */
+    g_opt_sub_sel = 0;
+    ui_key(K_UP);
+    check_i32("erase list wraps to ALL", g_opt_sub_sel, 6);
+    ui_key(K_DOWN);
+    check_i32("erase list wraps to mode 0", g_opt_sub_sel, 0);
+
+    /* Selecting a mode opens per-entry deletion screen. */
+    ui_key(K_ENTER);
+    check_i32("mode erase entry screen", g_state, ST_OPT_ERASE_MODE);
+    check_i32("mode erase target mode", g_erase_mode, 0);
+    check_i32("mode erase loaded entries", g_erase_entry_count, 2);
+    check_i32("mode erase first entry is Bob",
+              strcmp(g_erase_entries[0].name, "Bob") == 0, 1);
+
+    /* Delete entry then Escape cancels: original config unchanged. */
+    ui_key(K_SPACE);
+    check_i32("delete selected decrements working count",
+              g_erase_entry_count, 1);
+    check_i32("delete shifts next entry into selection",
+              strcmp(g_erase_entries[0].name, "Alice") == 0, 1);
+    ui_key(K_ESC);
+    check_i32("escape returns to erase selection", g_state, ST_OPT_ERASE);
+    hof_load_mode(0, list, &count);
+    check_i32("escape cancels HOF deletion", count, 2);
+    check_i32("escaping leaves original entries",
+              strcmp(list[0].name, "Bob") == 0, 1);
+
+    /* Delete one entry and Enter saves to config. */
+    ui_key(K_ENTER);
+    ui_key(K_DOWN);
+    check_i32("move selection to second entry", g_erase_entry_sel, 1);
+    ui_key(K_SPACE);
+    check_i32("deleted last entry", g_erase_entry_count, 1);
+    check_i32("selection clamped after delete", g_erase_entry_sel, 0);
+    ui_key(K_ENTER);
+    check_i32("enter save returns to erase selection", g_state, ST_OPT_ERASE);
+    hof_load_mode(0, list, &count);
+    check_i32("saved HOF count after delete", count, 1);
+    check_i32("saved remaining entry Bob",
+              strcmp(list[0].name, "Bob") == 0, 1);
+
+    /* Empty mode list shows message and returns after any key. */
+    g_opt_sub_sel = 1;
+    ui_key(K_ENTER);
+    check_i32("empty mode opens entry screen", g_state, ST_OPT_ERASE_MODE);
+    check_i32("empty mode entry count", g_erase_entry_count, 0);
+    ui_key('x');
+    check_i32("empty mode key returns selection", g_state, ST_OPT_ERASE);
+
+    /* Erase ALL Lists uses confirmation and default No selection. */
+    g_opt_sub_sel = 6;
+    ui_key(K_ENTER);
+    check_i32("erase all enters confirmation", g_erase_target, 99);
+    check_i32("erase all defaults to No", g_erase_all_yes, 0);
+    ui_key('n');
+    check_i32("erase all n selects No", g_erase_all_yes, 0);
+    check_i32("erase all No waits for confirm", g_erase_target, 99);
+    ui_key(K_ENTER);
+    check_i32("erase all No cancel", g_erase_target, -1);
+    hof_load_mode(0, list, &count);
+    check_i32("erase all cancel preserves entries", count, 1);
+    ui_key(K_ENTER);
+    ui_key(K_RIGHT);
+    check_i32("erase all right selects No", g_erase_all_yes, 0);
+    ui_key(K_LEFT);
+    check_i32("erase all left selects Yes", g_erase_all_yes, 1);
+    ui_key(K_ENTER);
+    check_i32("erase all accepted returns options", g_state, ST_OPTIONS);
+    hof_load_mode(0, list, &count);
+    check_i32("erase all clears mode0", count, 0);
+    hof_load_mode(1, list, &count);
+    check_i32("erase all clears mode1", count, 0);
+
+    if (oldcwd[0]) { if (chdir(oldcwd) != 0) { /* ignore */ } }
+}
+
 int main(void)
 {
     test_joystick_mapping();
     test_calibration_thresholds();
     test_password_flow();
+    test_erase_hof_flow();
     if (g_failures) {
         fprintf(stderr, "%d/%d checks failed\n", g_failures, g_checks);
         return 1;

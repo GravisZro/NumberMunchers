@@ -528,3 +528,18 @@ restore, empty-password clear) and the Set Content range dialog (out-of-range
 error, lower/upper acceptance, per-dialog cancel and whole-screen Escape
 restore).
 
+Ported the complete original Options -> Erase Hall of Fame flow
+(`0x157ee`, `0x14f02`, `0x0a20:0x0f1`).  The selection screen now always lists
+all six modes (the DS:0x4e8 table does not filter by enabled config) plus
+`" Erase ALL Lists "` as the seventh item.  Selecting a mode opens the original
+per-mode entry editor: load that mode's Hall entries into a working list,
+navigate with arrows, remove the selected entry with Space (the original also
+accepts extended Delete 0xfb), commit with Enter (writes the modified list and
+saves config), or discard with Escape (restores the original list).  Empty
+lists show the original empty-HOF message and return after a key.  Only
+`" Erase ALL Lists "` opens the long warning screen and generic Yes/No dialog
+(initial selection No, arrows/Y/N select, Enter confirms, Escape cancels) and
+returns to Options after confirmation.  `nm_ui_tests` covers the mode list
+wraparound, per-entry delete/cancel/save behavior, empty mode behavior,
+Erase-ALL confirmation/cancel/accept, and config persistence.
+
