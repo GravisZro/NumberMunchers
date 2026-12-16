@@ -201,17 +201,29 @@ void attract_update(int ticks) {
         case ATTRACT_HALL:
             if (--g_attract_timer <= 0) {
                 /* 0x121d4 schedules screen action 1 (0x1289d), which runs
-                   0x1220d's black/index-0 centre-out wipe before drawing
-                   the title/splash PCX. */
+                   0x1218:0x99f's cyan edge-in wipe followed by 0x1220d's
+                   black/index-0 centre-out wipe before drawing title. */
                 g_attract_phase = ATTRACT_WIPE_SPLASH;
                 g_attract_wipe_frame = 0;
                 g_attract_timer = 16;
-                gfx_transition_begin_solid(0, 1, 10);
+                gfx_transition_begin_solid(11, 2, 10);
             }
             break;
         case ATTRACT_WIPE_SPLASH:
             g_attract_wipe_frame++;
             if (!gfx_transition_active()) {
+                g_attract_phase = ATTRACT_WIPE_SPLASH_BLACK;
+                g_attract_wipe_frame = 0;
+                g_attract_timer = 16;
+                gfx_transition_begin_solid(0, 1, 10);
+            }
+            break;
+        case ATTRACT_WIPE_SPLASH_BLACK:
+            g_attract_wipe_frame++;
+            if (!gfx_transition_active()) {
+                /* 0x128aa: action-1 title setup plays GSND event 12 before
+                   drawing the title PCX/prompt. */
+                sound_event(12);
                 g_attract_phase = ATTRACT_SPLASH;
                 g_attract_timer = orig_ticks_to_60hz(450);
                 if (g_attract_timer < 1) g_attract_timer = 1;

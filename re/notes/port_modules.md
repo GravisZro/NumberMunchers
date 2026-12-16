@@ -613,3 +613,18 @@ timing:
   and compares 49 timed axis/button/edge steps including timer and pending-key
   state byte-for-byte.
 
+Further screen-action and dialog parity fixes:
+
+* Action 1 title setup (`0x1289d`) now performs both the `0x12b1f` cyan
+  edge-in Wipe and the `0x1220d` black centre-out Wipe, then submits sound
+  event 12 before drawing the title PCX/prompt.  The attract Hall-to-logo
+  transition uses the same cyan-then-black wipe pair (`ATTRACT_WIPE_SPLASH`
+  followed by `ATTRACT_WIPE_SPLASH_BLACK`).
+* Options password prompt/editor footers use the original `0xa7e:658`
+  box geometry and strings, and the rejected-password modal uses the original
+  `0xc3` text box plus the `0xa7e:0x906` "Press Space Bar to continue."
+  prompt.
+* Set Content Help uses the original `flags=0, top=28` page boxes and
+  `0xa7e:0x906` bottom prompt; max-multiplier dialog uses the original
+  title/labels/coordinates and two-stage accept/cancel workflow texts.
+

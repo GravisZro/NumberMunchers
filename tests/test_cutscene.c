@@ -991,19 +991,30 @@ static void test_c_attract_full_cycle(void)
         wait++;
     }
     check_i32("hall 450-tick hold frames", wait, orig_ticks_to_60hz(450));
-    check_i32("demo entered splash wipe",
+    check_i32("demo entered splash cyan wipe",
               game_attract_phase(), ATTRACT_WIPE_SPLASH);
-    check_i32("splash wipe active", gfx_transition_active(), 1);
-    check_i32("splash wipe frame0 centre black",
-              g_fb[100 * SCREEN_W + 160], 0);
-    check_i32("splash wipe frame0 corner old hall", g_fb[0] != 0, 1);
+    check_i32("splash cyan wipe active", gfx_transition_active(), 1);
+    check_i32("splash cyan wipe frame0 corner cyan", g_fb[0], 11);
     wipe_out = 0;
     while (game_attract_phase() == ATTRACT_WIPE_SPLASH && wipe_out < 100) {
         game_update(1);
         game_draw();
         wipe_out++;
     }
-    check_i32("splash wipe frames", wipe_out, 16);
+    check_i32("splash cyan wipe frames", wipe_out, 16);
+    check_i32("demo entered splash black wipe",
+              game_attract_phase(), ATTRACT_WIPE_SPLASH_BLACK);
+    check_i32("splash black wipe active", gfx_transition_active(), 1);
+    check_i32("splash black wipe frame0 centre black",
+              g_fb[100 * SCREEN_W + 160], 0);
+    check_i32("splash black wipe frame0 corner cyan", g_fb[0], 11);
+    wipe_out = 0;
+    while (game_attract_phase() == ATTRACT_WIPE_SPLASH_BLACK && wipe_out < 100) {
+        game_update(1);
+        game_draw();
+        wipe_out++;
+    }
+    check_i32("splash black wipe frames", wipe_out, 16);
     check_i32("demo entered splash phase", game_attract_phase(), ATTRACT_SPLASH);
     check_i32("splash timer 450 ticks", game_attract_timer(),
               orig_ticks_to_60hz(450));

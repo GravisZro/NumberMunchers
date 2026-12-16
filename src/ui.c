@@ -302,13 +302,12 @@ void ui_enter_title(void) {
     g_state = ST_TITLE;
     g_attract_idle = 0.0;
     g_version_timer = 0.0;
-    /* Action 1 setup at 0x1289d calls 0x1220d: wipe previous screen to the
-       17a5 palette index 0 (black) from the centre outward before drawing the
-       title PCX/palette. */
+    /* Action 1 setup at 0x1289d calls 0x1218:0x99f (cyan edge-in Wipe)
+       then 0x1220d (black/index-0 centre-out Wipe) before drawing title. */
     if (g_last_draw_state != (AppState)-1) {
-        g_ui_wipe_mode = 1;
+        g_ui_wipe_mode = 2;
         g_ui_wipe_fresh = 1;
-        gfx_transition_begin_solid(0, 1, 10);
+        gfx_transition_begin_solid(11, 2, 10);
     }
 }
 
@@ -346,6 +345,9 @@ void ui_update(double dt) {
                     gfx_transition_begin_solid(0, 1, 10);
                 } else {
                     g_ui_wipe_mode = 0;
+                    /* 0x128aa: action-1 title setup plays event 12 after the
+                       cyan/black wipes and before drawing the title PCX. */
+                    sound_event(12);
                 }
             }
         }
@@ -1070,8 +1072,8 @@ static void draw_option_password(void) {
     if (g_pw_editing_hint)
         gfx_fill_rect(6 + (int)strlen(g_pw_hint_draft) * 8, 106,
                       6 + (int)strlen(g_pw_hint_draft) * 8 + 8, 108, ui_fg());
-    gfx_draw_text(0, 167, "Type entry, then press Enter.", ui_fg(), 8);
-    gfx_draw_text(0, 176, "Escape: Options Menu", ui_fg(), 8);
+    draw_text_box(0x04, 172, 3, 0, 3,
+        "Type entry, then press Enter.\nEscape: Options Menu\n");
 }
 
 static void draw_option_password_prompt(void) {
@@ -1087,14 +1089,13 @@ static void draw_option_password_prompt(void) {
     cfg_get_string(0x53, hint, 50);
     if (hint[0]) gfx_draw_text_centered(115, hint, ui_fg(), 8);
     if (g_pw_rejected) {
-        gfx_fill_rect(0, 67, 319, 131, 0);
-        gfx_rect(0, 67, 319, 131, ui_lines());
-        gfx_rect(2, 69, 317, 129, ui_lines());
-        gfx_draw_text_centered(81, "That password is not correct.", ui_fg(), 8);
-        gfx_draw_text_centered(99, "Please try again.", ui_fg(), 8);
+        draw_text_box(0xc3, 0, 3, 0, 3,
+            "\nThat password is not correct.\n\nPlease try again.\n\n");
+        draw_text_box(0x46, 0x0fff, 3, 0, 3,
+            "\nPress Space Bar to continue.\n");
     }
-    gfx_draw_text(0, 167, "Type entry, then press Enter.", ui_fg(), 8);
-    gfx_draw_text(0, 176, "Escape: Main Menu", ui_fg(), 8);
+    draw_text_box(0x04, 172, 3, 0, 3,
+        "Type entry, then press Enter.\nEscape: Main Menu");
 }
 
 static void draw_option_calibrate(void) {

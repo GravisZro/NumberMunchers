@@ -452,6 +452,7 @@ void game_draw(void) {
         case ATTRACT_WIPE_HALL_CYAN:
         case ATTRACT_WIPE_HALL_BLACK:
         case ATTRACT_WIPE_SPLASH:
+        case ATTRACT_WIPE_SPLASH_BLACK:
             /* The original solid PCX Effects Wipe operates directly on the
                VGA framebuffer snapshot: only the wipe bands are presented. */
             gfx_transition_apply();
