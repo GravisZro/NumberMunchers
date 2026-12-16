@@ -1042,6 +1042,14 @@ static void run_playthrough(int mode, uint32_t seed, int target_level,
     nm_seed_rng(seed);
     setup_original_vm(mode, seed);
     game_start(mode);
+    /* The VM harness patches 0x115b:0x1aa (0x1175a) to the direct cell-flag
+       setup, so the original board-entry PCX wipes are skipped in this
+       gameplay state/pixel comparison; cancel the equivalent C overlay and
+       apply the palette entry-0 change that followed the first wipe. */
+    gfx_transition_cancel();
+    g_game_entry_wipe = 0;
+    g_game_entry_wipe_fresh = 0;
+    g_pal[0] = 0; g_pal[1] = 0; g_pal[2] = 121;
 
     RefFb ref;
     uint32_t orig_ticks = ORIG_TICK_BASE;
@@ -1227,6 +1235,11 @@ static void run_wrong_modal_flow(int mode, uint32_t seed)
     nm_seed_rng(seed);
     setup_original_vm(mode, seed);
     game_start(mode);
+    /* Original 0x1175a board-entry wipe is stubbed in the VM harness. */
+    gfx_transition_cancel();
+    g_game_entry_wipe = 0;
+    g_game_entry_wipe_fresh = 0;
+    g_pal[0] = 0; g_pal[1] = 0; g_pal[2] = 121;
 
     RefFb ref;
     double tick_acc = 0.0;
@@ -1308,6 +1321,11 @@ static void run_eaten_modal_flow(void)
     nm_seed_rng(seed);
     setup_original_vm(0, seed);
     game_start(0);
+    /* Original 0x1175a board-entry wipe is stubbed in the VM harness. */
+    gfx_transition_cancel();
+    g_game_entry_wipe = 0;
+    g_game_entry_wipe_fresh = 0;
+    g_pal[0] = 0; g_pal[1] = 0; g_pal[2] = 121;
 
     RefFb ref;
     double tick_acc = 0.0;

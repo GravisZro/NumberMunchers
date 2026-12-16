@@ -668,6 +668,141 @@ static void test_cutscene_setup_teardown_timing_audio(void)
     }
 }
 
+/* Verify the C integration of the PCX Effects wipe engine with the
+   two-phase 0x1175a board-entry transition and the 0x0f101 cutscene
+   cyan-hold-white sequence. */
+static void test_c_transition_integration(void)
+{
+    g_case = "c_board_entry_wipe";
+    cfg_set_defaults();
+    game_init_rng();
+    ui_init();
+    g_speed_detected = 1;
+    g_speed_x = 12;
+    g_speed_y = 10;
+
+    /* Fill previous framebuffer with a pattern that is neither 0 nor 11. */
+    for (int i = 0; i < SCREEN_W * SCREEN_H; i++)
+        g_fb[i] = (uint8_t)(0x40 + (i % 30));
+    g_state = ST_GAME;
+    game_start(0);
+    check_i32("board entry transition active", gfx_transition_active(), 1);
+    check_i32("board entry stage cyan", g_game_entry_wipe, 1);
+
+    /* First update consumes the fresh flag and presents effect frame 0. */
+    game_update(1);
+    game_draw();
+    check_i32("board wipe frame0 corner cyan", g_fb[0], 11);
+    check_i32("board wipe frame0 left band", g_fb[100 * SCREEN_W + 5], 11);
+    check_i32("board wipe frame0 right band", g_fb[100 * SCREEN_W + 315], 11);
+    check_i32("board wipe frame0 top band", g_fb[5 * SCREEN_W + 100], 11);
+    check_i32("board wipe frame0 bottom band", g_fb[195 * SCREEN_W + 100], 11);
+    check_i32("board wipe frame0 centre remains old",
+              g_fb[100 * SCREEN_W + 100], 0x40 + ((100 * SCREEN_W + 100) % 30));
+    check_i32("palette entry0 still menu black before phase 2",
+              g_pal[2], 0);
+
+    /* Frame 15 fills the screen with cyan. */
+    for (int f = 0; f < 15; f++) {
+        game_update(1);
+        game_draw();
+    }
+    check_i32("board wipe last cyan frame", g_fb[100 * SCREEN_W + 100], 11);
+    check_i32("board wipe phase2 not yet begun", g_game_entry_wipe, 1);
+    check_i32("transition active through frame15", gfx_transition_active(), 1);
+
+    /* Next update ends phase 1, sets DAC entry 0 dark blue, starts phase 2. */
+    game_update(1);
+    game_draw();
+    check_i32("board entry stage dark blue", g_game_entry_wipe, 2);
+    check_i32("transition active in phase 2", gfx_transition_active(), 1);
+    check_i32("palette entry0 blue low", g_pal[0], 0);
+    check_i32("palette entry1 blue low", g_pal[1], 0);
+    check_i32("palette entry2 blue component", g_pal[2], 121);
+    check_i32("phase2 centre-out centre revealed",
+              g_fb[100 * SCREEN_W + 160], 0);
+    check_i32("phase2 edge still cyan", g_fb[100 * SCREEN_W + 5], 11);
+    check_i32("phase2 corner still cyan", g_fb[0], 11);
+
+    for (int f = 0; f < 15; f++) {
+        game_update(1);
+        game_draw();
+    }
+    check_i32("phase2 transition active on frame15", gfx_transition_active(), 1);
+    game_update(1);
+    game_draw();
+    check_i32("board entry transition completed", g_game_entry_wipe, 0);
+    check_i32("board entry transition inactive", gfx_transition_active(), 0);
+
+    g_case = "c_cutscene_wipe_phases";
+    /* Cutscene: cyan edge-in wipe, 15-PIT-tick hold, scene load, white
+       centre-out wipe, 10 ms pre-music delay, then scene play. */
+    game_start(0);
+    g_game_entry_wipe = 0;
+    g_game_entry_wipe_fresh = 0;
+    gfx_transition_cancel();
+    g_pal[0] = 0; g_pal[1] = 0; g_pal[2] = 121;
+    g_game.level = 3;
+    g_cartoon_order_index = 0;
+    for (int i = 0; i < SCREEN_W * SCREEN_H; i++)
+        g_fb[i] = (uint8_t)(0x50 + (i % 21));
+    start_level_cartoon();
+    check_i32("cutscene cyan wipe phase", g_scene_phase, SCENE_CYAN_WIPE);
+    check_i32("cutscene cyan wipe active", gfx_transition_active(), 1);
+    game_draw();
+    check_i32("cutscene cyan frame0 edge", g_fb[100 * SCREEN_W + 5], 11);
+    check_i32("cutscene cyan frame0 centre old",
+              g_fb[100 * SCREEN_W + 100],
+              0x50 + ((100 * SCREEN_W + 100) % 21));
+    for (int f = 0; f < 15; f++) {
+        game_update(1);
+        game_draw();
+        check_i32("cutscene still cyan wipe", g_scene_phase, SCENE_CYAN_WIPE);
+        check_i32("cutscene cyan active", gfx_transition_active(), 1);
+    }
+    check_i32("cutscene cyan filled", g_fb[100 * SCREEN_W + 100], 11);
+    game_update(1);
+    check_i32("cutscene cyan hold phase", g_scene_phase, SCENE_CYAN_HOLD);
+    check_i32("cutscene cyan hold timer", g_scene_timer, 31);
+    game_draw();
+    check_i32("cutscene hold solid cyan", g_fb[100 * SCREEN_W + 100], 11);
+
+    int hold_updates = 0;
+    while (g_scene_phase == SCENE_CYAN_HOLD && hold_updates < 100) {
+        game_update(1);
+        hold_updates++;
+    }
+    check_i32("cutscene 15-tick hold updates", hold_updates, 31);
+    check_i32("cutscene white wipe phase", g_scene_phase, SCENE_WHITE_WIPE);
+    check_i32("cutscene white wipe active", gfx_transition_active(), 1);
+    game_draw();
+    check_i32("cutscene white palette entry0 white", g_pal[0], 255);
+    check_i32("cutscene white palette entry1 white", g_pal[1], 255);
+    check_i32("cutscene white palette entry2 white", g_pal[2], 255);
+    check_i32("cutscene white frame0 centre revealed",
+              g_fb[100 * SCREEN_W + 160], 0);
+    check_i32("cutscene white frame0 corner cyan", g_fb[0], 11);
+    for (int f = 0; f < 15; f++) {
+        game_update(1);
+        game_draw();
+        check_i32("cutscene still white wipe", g_scene_phase, SCENE_WHITE_WIPE);
+        check_i32("cutscene white active", gfx_transition_active(), 1);
+    }
+    check_i32("cutscene white filled", g_fb[100 * SCREEN_W + 160], 0);
+    game_update(1);
+    check_i32("cutscene pre-music phase", g_scene_phase, SCENE_PRE_MUSIC);
+    check_i32("cutscene pre-music timer", g_scene_timer, 1);
+    game_update(1);
+    check_i32("cutscene play phase", g_scene_phase, SCENE_PLAY);
+
+    scene_free(&g_scene);
+    g_scene_active = 0;
+    g_scene_phase = SCENE_IDLE;
+    sound_set_scene_bank_active(0);
+    gfx_transition_cancel();
+    g_game_entry_wipe = 0;
+}
+
 int main(int argc, char **argv)
 {
     const char *exe = (argc > 1) ? argv[1] : NM_ORIGINAL_EXE;

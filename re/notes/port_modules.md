@@ -427,3 +427,41 @@ gameplay job timing was aligned to the public PIT schedule with pending
 event passes, demo troggle species/speed RNG order was corrected to the
 original two-loop form, and the demo controller's negative-cell fallthrough
 to direction selection was restored.
+
+## 7. PCX Effects Wipe engine and transition integration
+
+`src/gfx.c` now ports the original PCX Effects 1.03 effect 6 (Wipe) engine
+(`0x1faf0` API config, `0x1fce:0x08` driver, `0x206b0`/`0x20805` effect
+handlers).  The port reproduces the original four VGA blits per iteration:
+two vertical strips and two horizontal strips, with mode 1 expanding from the
+screen centre and mode 2 contracting from the edges.  Band step is the
+original speed setting (10 for game/cutscene transitions), horizontal bands
+freeze once they reach the half-height, and the frame count is
+`ceil(160 / speed)` (16 frames at speed 10).  Solid and live transition modes
+are both supported; live mode snapshots the destination screen once and
+reveals it through the same cumulative blit pattern.
+
+Transition integration now uses the real two-phase screen actions:
+
+* `game_start` (0x1175a) runs the original edge-in cyan wipe to resource
+  `0x17a3` (palette index 11), then sets DAC entry 0 to dark blue and runs the
+  centre-out wipe to resource `0x17a5` index 0.  Gameplay input/updates are
+  held while the 16+16 wipe frames run, matching the original blocking wipe
+  call sequence before board setup finishes.
+* The cutscene phases (`start_level_cartoon` / `game_update`) present the
+  edge-in cyan wipe, 15-public-PIT-tick cyan hold, scene resource/bank load,
+  white palette entry 0, centre-out white wipe (resource `0x17a5`), 10 ms
+  pre-music delay and scene play in the original order.  `game_draw` applies
+  the transition overlay on top of the scene/board draw.
+* UI screen changes still use the live wipe helper; the exact UI action
+  call sites (0x1220d wipe-to-black and 0x12b1f wipe-to-cyan) remain separate
+  from the generic state-change overlay.
+
+`tests/test_effects.c` (CTest target `nm_effects_tests`) executes the original
+effect engine under Unicorn with stubbed image-descriptor lookups, int 10h
+mode query, delay helper and VGA blitter logger.  It compares every rendered
+frame pixel-for-pixel against the C engine for both orientations, six speeds
+(8, 9, 10, 16, 20, 40) and solid/live modes.  `tests/test_cutscene.c` adds C
+integration checks for both board-entry wipe phases, palette timing, the
+cutscene cyan/white wipe frame counts, 31-update 15-tick hold, white palette
+setup and transition to scene play.

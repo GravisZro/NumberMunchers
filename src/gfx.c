@@ -4,39 +4,55 @@
 uint8_t g_fb[SCREEN_W * SCREEN_H];
 uint8_t g_pal[768];
 
-/* Snapshot used by the wipe transition overlay. */
+/* Snapshot used by the PCX Effects 1.03 Wipe transition overlay. */
 static uint8_t g_trans_old[SCREEN_W * SCREEN_H];
+static uint8_t g_trans_target[SCREEN_W * SCREEN_H];
 static int g_trans_active;
 static int g_trans_solid;
 static int g_trans_mode;
 static int g_trans_color;
-static int g_trans_left;
-static int g_trans_total;
+static int g_trans_speed;
+static int g_trans_frames;
+static int g_trans_elapsed;
+static int g_trans_target_valid;
 
-void gfx_transition_begin_solid(uint8_t color, int mode, int ticks) {
+static void trans_init_speed(int speed)
+{
+    if (speed < 1) speed = 1;
+    if (speed > 64) speed = 64;
+    g_trans_speed = speed;
+    /* Original handler at 0x206b0/0x20805 advances vertical strips for
+       ceil((source_width/2)/step) frames (160 px half-width for VGA). */
+    g_trans_frames = (SCREEN_W / 2 + speed - 1) / speed;
+    if (g_trans_frames < 1) g_trans_frames = 1;
+    g_trans_elapsed = 0;
+}
+
+void gfx_transition_begin_solid(uint8_t color, int mode, int speed) {
     memcpy(g_trans_old, g_fb, sizeof(g_fb));
     g_trans_active = 1;
     g_trans_solid = 1;
-    g_trans_mode = mode;
+    g_trans_mode = (mode == 2) ? 2 : 1;
     g_trans_color = color;
-    g_trans_total = ticks > 0 ? ticks : 1;
-    g_trans_left = g_trans_total;
+    g_trans_target_valid = 0;
+    trans_init_speed(speed);
 }
 
-void gfx_transition_begin_live(int mode, int ticks) {
+void gfx_transition_begin_live(int mode, int speed) {
     memcpy(g_trans_old, g_fb, sizeof(g_fb));
     g_trans_active = 1;
     g_trans_solid = 0;
-    g_trans_mode = mode;
-    g_trans_total = ticks > 0 ? ticks : 1;
-    g_trans_left = g_trans_total;
+    g_trans_mode = (mode == 2) ? 2 : 1;
+    g_trans_color = 0;
+    g_trans_target_valid = 0;
+    trans_init_speed(speed);
 }
 
 void gfx_transition_advance_ticks(int ticks) {
     if (!g_trans_active || ticks <= 0) return;
-    g_trans_left -= ticks;
-    if (g_trans_left <= 0) {
-        g_trans_left = 0;
+    g_trans_elapsed += ticks;
+    if (g_trans_elapsed >= g_trans_frames) {
+        g_trans_elapsed = g_trans_frames;
         g_trans_active = 0;
     }
 }
@@ -44,32 +60,87 @@ void gfx_transition_advance_ticks(int ticks) {
 int gfx_transition_active(void) { return g_trans_active; }
 void gfx_transition_cancel(void) { g_trans_active = 0; }
 
-void gfx_transition_apply(void) {
-    if (!g_trans_active) return;
-    int done = g_trans_total - g_trans_left;
-    if (done < 0) done = 0;
-    if (done > g_trans_total) done = g_trans_total;
-    /* Effect 6 sweeps the replacement in 10-pixel vertical bands.  Mode 2
-       sweeps from the left and mode 1 from the right, matching the two
-       orientations used by 0x10fb:0x22(2) and 0x10fb:0x22(1). */
-    int bands = (SCREEN_W + 9) / 10; /* 32 */
-    int revealed = (done * bands + g_trans_total - 1) / g_trans_total;
-    if (revealed > bands) revealed = bands;
-    for (int y = 0; y < SCREEN_H; y++) {
-        uint8_t *dst = &g_fb[y * SCREEN_W];
-        const uint8_t *old = &g_trans_old[y * SCREEN_W];
-        for (int b = 0; b < bands; b++) {
-            int x0 = b * 10;
-            int x1 = x0 + 10;
-            if (x1 > SCREEN_W) x1 = SCREEN_W;
-            int col = g_trans_mode == 1 ? (bands - 1 - b) : b;
-            if (col >= revealed) {
-                memcpy(dst + x0, old + x0, (size_t)(x1 - x0));
-            } else if (g_trans_solid) {
-                memset(dst + x0, (uint8_t)g_trans_color, (size_t)(x1 - x0));
+/* One original 0x1a25:4 VGA blit (dest rect inclusive, source origin). */
+static void trans_apply_blit(int dx1, int dy1, int dx2, int dy2,
+                             int sx, int sy)
+{
+    if (dx1 > dx2) { int t = dx1; dx1 = dx2; dx2 = t; }
+    if (dy1 > dy2) { int t = dy1; dy1 = dy2; dy2 = t; }
+    int ox1 = dx1, oy1 = dy1;
+    if (dx1 < 0) dx1 = 0;
+    if (dy1 < 0) dy1 = 0;
+    if (dx2 >= SCREEN_W) dx2 = SCREEN_W - 1;
+    if (dy2 >= SCREEN_H) dy2 = SCREEN_H - 1;
+    if (dx1 > dx2 || dy1 > dy2) return;
+    if (g_trans_solid) {
+        for (int y = dy1; y <= dy2; y++)
+            memset(g_fb + y * SCREEN_W + dx1, (uint8_t)g_trans_color,
+                   (size_t)(dx2 - dx1 + 1));
+    } else {
+        for (int y = dy1; y <= dy2; y++) {
+            int syp = sy + (y - oy1);
+            if (syp < 0 || syp >= SCREEN_H) continue;
+            for (int x = dx1; x <= dx2; x++) {
+                int sxp = sx + (x - ox1);
+                if (sxp < 0 || sxp >= SCREEN_W) continue;
+                g_fb[y * SCREEN_W + x] = g_trans_target[syp * SCREEN_W + sxp];
             }
         }
     }
+}
+
+/* Emit the four blits of one effect-6 handler iteration.  Rectangles and
+   clamping mirror the original orientation-1/orientation-2 loops:
+   mode 1 starts at the centre and expands outwards, mode 2 starts at the
+   screen edges and contracts inwards; horizontal bands freeze once they
+   reach the half-height while vertical bands continue to the centre. */
+static void trans_apply_frame(int f)
+{
+    int W = SCREEN_W, H = SCREEN_H;
+    int s = g_trans_speed;
+    int halfW = W / 2, halfH = H / 2;
+    if (f < 0) f = 0;
+    if (f >= g_trans_frames) f = g_trans_frames - 1;
+    if (g_trans_mode == 1) {
+        int vx_r = halfW + f * s;
+        int vx_l = halfW - s - f * s;
+        int vy_d = halfH + f * s;
+        int max_down = H - s - 1;
+        if (vy_d > max_down) vy_d = max_down;
+        int vy_u = halfH - 1 - f * s;
+        if (vy_u < 0) vy_u = 0;
+        trans_apply_blit(vx_r, 0, vx_r + s, H - 1, vx_r, 0);
+        trans_apply_blit(vx_l, 0, vx_l + s, H - 1, vx_l, 0);
+        trans_apply_blit(0, vy_d, W - 1, vy_d + s, 0, vy_d);
+        trans_apply_blit(0, vy_u, W - 1, vy_u + s, 0, vy_u);
+    } else {
+        int voff = f * s;
+        int hstep = s;
+        int hmax = ((halfH - 1) / hstep) * hstep;
+        int hoff = voff;
+        if (hoff > hmax) hoff = hmax;
+        int vx_l = voff;
+        int vx_r = W - (f + 1) * s;
+        trans_apply_blit(vx_l, 0, vx_l + s, H - 1, vx_l, 0);
+        trans_apply_blit(vx_r, 0, vx_r + s, H - 1, vx_r, 0);
+        trans_apply_blit(0, hoff, W - 1, hoff + s, 0, hoff);
+        int yb = H - s - 1 - hoff;
+        trans_apply_blit(0, yb, W - 1, yb + s, 0, yb);
+    }
+}
+
+void gfx_transition_apply(void) {
+    if (!g_trans_active) return;
+    if (!g_trans_solid && !g_trans_target_valid) {
+        memcpy(g_trans_target, g_fb, sizeof(g_fb));
+        g_trans_target_valid = 1;
+    }
+    memcpy(g_fb, g_trans_old, sizeof(g_fb));
+    int last = g_trans_elapsed;
+    if (last < 0) last = 0;
+    if (last >= g_trans_frames) last = g_trans_frames - 1;
+    for (int f = 0; f <= last; f++)
+        trans_apply_frame(f);
 }
 
 void gfx_set_palette(const uint8_t *rgb768) {

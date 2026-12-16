@@ -26,6 +26,8 @@ static int g_hide_level;       /* 0x59fe */
 static int g_level_clear_pending;
 static int g_level_clear_stage;
 static int g_level_clear_wait_ticks;
+static int g_game_entry_wipe;       /* 1=cyan steady, 2=dark-blue centre-out */
+static int g_game_entry_wipe_fresh;
 /* Modal explanation screen (0x10582 / 0x109e3): gameplay pauses until
    SPACE/ENTER, matching "Press SPACE BAR to continue." */
 static int g_msg_modal;
@@ -903,7 +905,7 @@ static void start_level_cartoon(void) {
        0x17a3 (index 11) before scene loading. */
     g_scene_phase = SCENE_CYAN_WIPE;
     g_scene_timer = 0;
-    gfx_transition_begin_solid(11, 2, 18);
+    gfx_transition_begin_solid(11, 2, 10);
 }
 
 void game_start(int mode) {
@@ -915,8 +917,12 @@ void game_start(int mode) {
         scene_free(&g_scene);
         sound_set_scene_bank_active(0);
     }
-    /* Old PCX-effect wipe used by 0x1175a before the new board is shown. */
-    gfx_transition_begin_live(2, 14);
+    /* 0x1175a: wipe to the cyan resource (17a3, index 11) from the edges
+       inward, set DAC entry 0 to dark blue, then wipe to the 17a5 index 0
+       resource from the centre outward before board setup finishes. */
+    g_game_entry_wipe = 1;
+    g_game_entry_wipe_fresh = 1;
+    gfx_transition_begin_solid(11, 2, 10);
     game_attract_stop();
     memset(&g_game, 0, sizeof(g_game));
     g_game.selected_mode = mode;
@@ -935,7 +941,6 @@ void game_start(int mode) {
     /* Original game-screen palette setup */
     const NmPcx *menu = nm_get_pcx(0x1779);
     if (menu) memcpy(g_pal, menu->palette, 768);
-    g_pal[0] = 0; g_pal[1] = 0; g_pal[2] = 121;
 }
 
 int game_is_over(void) { return g_game.game_over && g_game.game_over_timer <= 0; }
@@ -948,7 +953,25 @@ void game_board_tick(void) {
 }
 
 void game_update(int ticks) {
+    if (g_game_entry_wipe && g_game_entry_wipe_fresh) {
+        /* First frame of the board-entry wipe is presented before its first
+           delay interval, matching the original blocking 0x1175a call. */
+        g_game_entry_wipe_fresh = 0;
+        return;
+    }
     gfx_transition_advance_ticks(ticks);
+    if (g_game_entry_wipe) {
+        if (!gfx_transition_active()) {
+            if (g_game_entry_wipe == 1) {
+                g_pal[0] = 0; g_pal[1] = 0; g_pal[2] = 121;
+                g_game_entry_wipe = 2;
+                gfx_transition_begin_solid(0, 1, 10);
+            } else {
+                g_game_entry_wipe = 0;
+            }
+        }
+        return;
+    }
     if (g_scene_active) {
         switch (g_scene_phase) {
         case SCENE_CYAN_WIPE:
@@ -967,7 +990,7 @@ void game_update(int ticks) {
             /* 0xf22f..0xf251: palette entry 0 white, then wipe resource
                0x17a5 (index 0) over cyan in reverse orientation. */
             g_scene_phase = SCENE_WHITE_WIPE;
-            gfx_transition_begin_solid(0, 1, 18);
+            gfx_transition_begin_solid(0, 1, 10);
             return;
         case SCENE_WHITE_WIPE:
             if (!gfx_transition_active()) {
@@ -1122,6 +1145,7 @@ void game_mouse_click(int x, int y) {
 }
 
 void game_key(int key) {
+    if (g_game_entry_wipe) return;
     if (g_scene_active) {
         /* Original cutscenes are script-driven; only the 50-tick teardown
            wait (0xa7e:0x945) is interruptible by a key. */

@@ -556,6 +556,7 @@ void game_draw(void) {
     game_get_render_state(&st);
     if (st.scene_active) {
         draw_level_cartoon(&st);
+        if (gfx_transition_active()) gfx_transition_apply();
         return;
     }
     if (st.attract_active) {
@@ -580,4 +581,5 @@ void game_draw(void) {
         }
     }
     game_draw_board_scene(st.attract_active ? 1 : 0);
+    if (gfx_transition_active()) gfx_transition_apply();
 }

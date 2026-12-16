@@ -983,7 +983,7 @@ void ui_draw(void) {
     if (g_last_draw_state != (AppState)-1 && g_last_draw_state != g_state &&
         g_last_draw_state != ST_VERSION && g_state != ST_VERSION &&
         g_last_draw_state != ST_GAME && g_state != ST_GAME) {
-        gfx_transition_begin_live(2, 12);
+        gfx_transition_begin_live(2, 10);
     }
     if (g_state != ST_TITLE && g_state != ST_MENU && g_state != ST_HALL &&
         g_state != ST_GAME) {
