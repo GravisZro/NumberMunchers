@@ -24,6 +24,11 @@ int g_sound_driver_ok = 1;
    (original 0x0F4B3 / 0x0F4FD load/unload). */
 static int g_adli_bank_id = 0;
 static int g_scene_bank_active = 0;
+static void (*g_event_observer)(int stream, int delay_ms, int kind);
+
+void sound_set_event_observer(void (*obs)(int stream, int delay_ms, int kind)) {
+    g_event_observer = obs;
+}
 
 /* ------------------------------------------------------------------ */
 /* MECC GSND/PSND/ADLI bytecode decoder (sequencer in module 0x00000) */
@@ -909,6 +914,8 @@ static void play_effect_stream(uint8_t stream, uint32_t delay_ms, int bypass_gat
     if (!g_driver_present()) return;
     MeccSound snd = decode_mecc(nm_gsnd, sizeof(nm_gsnd), stream);
     if (!snd.valid) { sound_free(&snd); return; }
+    if (g_event_observer)
+        g_event_observer(stream, (int)delay_ms, stream == 0 ? 0 : 1);
     if (!g_dev) { sound_free(&snd); return; }
     SDL_LockAudioDevice(g_dev);
     if (stream == 0) {
@@ -934,6 +941,7 @@ void sound_play_adli(int bank_id, int stream) {
     }
     MeccSound snd = decode_mecc(data, size, (uint8_t)stream);
     if (!snd.valid) { sound_free(&snd); return; }
+    if (g_event_observer) g_event_observer(stream, 0, 1);
     if (!g_dev) { sound_free(&snd); return; }
     SDL_LockAudioDevice(g_dev);
     install_effect_locked(&snd, 0);
@@ -1038,6 +1046,7 @@ void sound_event(int id) {
         /* Alt+M: stop all, 50 ms wait, descending stream 1 / ascending stream 2. */
         if (!g_driver_present()) return;
         if (g_music_enabled) {
+            if (g_event_observer) g_event_observer(0, 0, 0);
             if (g_dev) {
                 SDL_LockAudioDevice(g_dev);
                 apply_driver_stop_locked();
@@ -1057,7 +1066,9 @@ void sound_event(int id) {
         uint8_t stream = (uint8_t)(id & 0x7f);
         if (stream == 16) {
             MeccSound snd = decode_mecc(nm_gsnd, sizeof(nm_gsnd), 16);
-            if (!snd.valid || !g_dev) { sound_free(&snd); return; }
+            if (!snd.valid) { sound_free(&snd); return; }
+            if (g_event_observer) g_event_observer(16, 0, 2);
+            if (!g_dev) { sound_free(&snd); return; }
             SDL_LockAudioDevice(g_dev);
             install_score_locked(&snd, 1);
             SDL_UnlockAudioDevice(g_dev);
@@ -1067,11 +1078,18 @@ void sound_event(int id) {
             const NmBlob *b = nm_get_adli(g_adli_bank_id);
             if (!b) return;
             MeccSound snd = decode_mecc(b->data, b->len, 38);
-            if (!snd.valid || !g_dev) { sound_free(&snd); return; }
+            if (!snd.valid) { sound_free(&snd); return; }
+            if (g_event_observer) g_event_observer(38, 0, 2);
+            if (!g_dev) { sound_free(&snd); return; }
             SDL_LockAudioDevice(g_dev);
             install_score_locked(&snd, 0);
             SDL_UnlockAudioDevice(g_dev);
             sound_free(&snd);
+        } else if (stream == 0 || stream < 16) {
+            /* The original wrapper forwards every music-class event's low
+               7 bits to the resident sequencer; stream 0 retires channels
+               and streams 1..15 play the corresponding GSND stream. */
+            play_effect_stream(stream, 0, 1);
         }
         return;
     }

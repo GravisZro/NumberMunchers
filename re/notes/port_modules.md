@@ -493,3 +493,16 @@ rendering also preserves the pre-wipe palette (DAC entry 0 black) during the
 first board-entry wipe so the palette changes exactly between the cyan wipe
 and the centre-out dark-blue wipe.
 
+Resident sound wrapper parity is now oracle-tested by `tests/test_sound.c`
+(`nm_sound_tests`).  The original `0x10d2b` dispatcher is executed under
+Unicorn with the sequencer queue entry `0x0:0x930` and delay helper
+`0x2617:2` replaced by logging stubs; C `sound_event` is compared for accepted
+stream IDs, effect delays and final effect/music option flags across eight
+state combinations (effects on/off, music on/off, AdLib/speaker, scene bank
+active/inactive) and fourteen event classes (Alt+S, Alt+M toggles, demo score
+0x90, scene score 0xA6, ordinary effects, music-class bit-0x80 streams).
+This found and fixed one dispatcher mismatch: C previously ignored
+music-class events other than streams 16 and 38, while the original forwards
+`id & 0x7f` for every music-class event; stream 0 now retires all channels and
+streams 1..15 play the corresponding GSND stream.
+

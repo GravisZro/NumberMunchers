@@ -131,6 +131,24 @@ if(NM_BUILD_TESTS AND NOT MINGW)
     target_compile_definitions(nm_effects_tests PRIVATE
       NM_ORIGINAL_EXE="${CMAKE_CURRENT_SOURCE_DIR}/re/work/NM_UNP.EXE")
     add_test(NAME nm_effects_tests COMMAND nm_effects_tests)
+    add_executable(nm_sound_tests
+      tests/test_sound.c tests/orig_vm.c
+      src/sound.c src/assets.c src/opl_emu.cpp src/nuked/opl3.c)
+    target_include_directories(nm_sound_tests PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/src
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests
+      ${UNICORN_INCLUDE_DIR}
+      ${SDL2_INCLUDE_DIRS})
+    if(TARGET SDL2::SDL2)
+      target_link_libraries(nm_sound_tests PRIVATE
+        SDL2::SDL2 m ${UNICORN_LIBRARY})
+    else()
+      target_link_libraries(nm_sound_tests PRIVATE
+        ${SDL2_LIBRARIES} m ${UNICORN_LIBRARY})
+    endif()
+    target_compile_definitions(nm_sound_tests PRIVATE
+      NM_ORIGINAL_EXE="${CMAKE_CURRENT_SOURCE_DIR}/re/work/NM_UNP.EXE")
+    add_test(NAME nm_sound_tests COMMAND nm_sound_tests)
     add_test(NAME nm_selftest COMMAND nmunchers --selftest)
   else()
     message(STATUS "Unicorn not found; gameplay comparison tests disabled")
