@@ -841,21 +841,36 @@ static void draw_content_range_dialog(void) {
     gfx_rect(192, 113, fx2, 132, ui_fg());
     if (g_content_substage == 0) {
         gfx_draw_text(197, 78, g_content_input, ui_fg(), 8);
-        int cx = 197 + (int)strlen(g_content_input) * 8;
-        gfx_fill_rect(cx, 73 + 13, cx + 8, 73 + 15, ui_fg());
+        if (!g_content_error) {
+            int cx = 197 + (int)strlen(g_content_input) * 8;
+            gfx_fill_rect(cx, 73 + 13, cx + 8, 73 + 15, ui_fg());
+        }
     } else {
         gfx_draw_text(197, 118, g_content_input, ui_fg(), 8);
-        int cx = 197 + (int)strlen(g_content_input) * 8;
-        gfx_fill_rect(cx, 113 + 13, cx + 8, 113 + 15, ui_fg());
-    }
-    if (g_content_error) {
-        gfx_draw_text(5, 157,
-            g_content_error == 2 ?
-            "Low limit must be <= upper limit." :
-            "The value entered must be in this range.", ui_fg(), 8);
+        if (!g_content_error) {
+            int cx = 197 + (int)strlen(g_content_input) * 8;
+            gfx_fill_rect(cx, 113 + 13, cx + 8, 113 + 15, ui_fg());
+        }
     }
     draw_text_box(0x04, 172, 3, 0, 3,
         "Type number, then press Enter.\nEscape: Cancel changes\n");
+    if (g_content_error) {
+        char msg[160];
+        if (g_content_error == 2) {
+            snprintf(msg, sizeof(msg),
+                "\nThe low limit must be equal to\n"
+                "or less than the upper limit. \n");
+        } else {
+            snprintf(msg, sizeof(msg),
+                "\nAllowable range: %d - %d\n\n"
+                "The value entered      \n"
+                "must be in this range. \n",
+                nm_content_allow_lo[r], nm_content_allow_hi[r]);
+        }
+        draw_text_box(0xc3, 0, 3, 0, 3, msg);
+        draw_text_box(0x46, 0x0fff, 3, 0, 3,
+            "\nPress Space Bar to continue.\n");
+    }
 }
 
 static void draw_content_maxmult_dialog(void) {
@@ -907,9 +922,6 @@ static void draw_content_maxmult_dialog(void) {
         gfx_draw_text(px, 139, prod, ui_fg(), 8);
         px += (int)strlen(prod) * 8;
         gfx_draw_text(px, 139, " )", ui_fg(), 8);
-        if (g_content_error)
-            gfx_draw_text(5, 121,
-                "The value entered must be in this range.", ui_fg(), 8);
         draw_text_box(0x04, 172, 3, 0, 3,
             "Type number, then press Enter.\nEscape: Set Content\n");
     } else {
@@ -918,6 +930,14 @@ static void draw_content_maxmult_dialog(void) {
         gfx_draw_text(5, 57, buf, ui_fg(), 8);
         draw_text_box(0x04, 172, 3, 0, 3,
             "Press Enter to accept.\nEscape: Cancel change\n");
+    }
+    if (g_content_error) {
+        draw_text_box(0xc3, 0, 3, 0, 3,
+            "\nAllowable range: 3 - 50\n\n"
+            "The value entered      \n"
+            "must be in this range. \n");
+        draw_text_box(0x46, 0x0fff, 3, 0, 3,
+            "\nPress Space Bar to continue.\n");
     }
 }
 
@@ -938,14 +958,18 @@ static void draw_content_ops_dialog(void) {
         int y = 49 + k * 24;
         gfx_draw_text(5, y, ops[k], ui_fg(), 8);
         draw_field_value_font(200, y, cfg_get_byte(base + k) ? " on " : " off ",
-                              k == g_content_ops_row, 8);
+                              k == g_content_ops_row && !g_content_error, 8);
     }
-    if (g_content_error)
-        gfx_draw_text(5, 145, "At least one operation must be selected.",
-                      ui_fg(), 8);
     draw_text_box(0x04, 172, 3, 0, 3,
         "Use Arrows to move, Space Bar to change.\n"
         "Press Enter to accept changes.\nEscape: Cancel changes");
+    if (g_content_error) {
+        draw_text_box(0xc3, 0, 3, 0, 3,
+            "\nAt least one operation must be\n"
+            "set to \"on\".                  \n");
+        draw_text_box(0x46, 0x0fff, 3, 0, 3,
+            "\nPress Space Bar to continue.\n");
+    }
 }
 
 static void draw_content_help_dialog(void) {
@@ -1374,6 +1398,15 @@ static void content_open_ops(void) {
 }
 
 static void update_content_from_keys(int key) {
+    if (g_content_error) {
+        if (key == K_SPACE || key == K_ENTER || key == K_ESC) {
+            int err = g_content_error;
+            g_content_error = 0;
+            g_content_input[0] = 0;
+            if (err == 2) g_content_substage = 0;
+        }
+        return;
+    }
     if (g_content_dialog == 1) { /* Modify Range */
         int r = g_content_row;
         if (r < 0 || r > 4) r = 0;
@@ -1403,10 +1436,10 @@ static void update_content_from_keys(int key) {
             }
             g_content_range_hi_new = v;
             if (g_content_range_lo_new > g_content_range_hi_new) {
-                /* 0x1451c shows the low<=upper message and restarts input. */
+                /* 0x1451c shows the low<=upper modal over the current
+                   upper-limit screen; dismissing it restarts at the lower
+                   limit with a cleared field. */
                 g_content_error = 2;
-                g_content_substage = 0;
-                g_content_input[0] = 0;
                 return;
             }
             cfg_set_word(0x34 + r * 2, g_content_range_lo_new);

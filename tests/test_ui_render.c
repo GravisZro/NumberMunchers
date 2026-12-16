@@ -290,10 +290,48 @@ static void hook_help_resource(OrigVm *vm, void *u, uint32_t a)
     orig_vm_write(vm, 0x80000, buf, sizeof(buf));
     orig_vm_set_ax_dx(vm, 0x0000, 0x8000);
 }
+static void hook_info_sprite(OrigVm *vm, void *u, uint32_t a)
+{
+    (void)u; (void)a;
+    int entity = (int16_t)orig_vm_stack16(vm, 2);
+    int y = (int16_t)orig_vm_stack16(vm, 3);
+    int x = (int16_t)orig_vm_stack16(vm, 4);
+    int sheet = 0x3ee + entity;
+    const NmBtmp *bt = nm_get_btmp(sheet);
+    if (bt && 15 < bt->count) {
+        const NmBtmpEntry *e = &bt->entries[15];
+        const NmPcx *p = nm_get_pcx((int)e->id);
+        if (p) {
+            /* 0x11f26: source entry +4/+6 are Y/X; draw rect is
+               (x+4,y+1)-(x+44,y+29), clipping to the board rect. */
+            int sx = e->b, sy = e->a;
+            int left = x + 4, top = y + 1, right = x + 44, bottom = y + 29;
+            if (left <= 0x14) {
+                sx += 0x14 - left + 1;
+                left = 0x15;
+            } else if (top < 0x1a) {
+                sy += 0x1a - top + 1;
+                top = 0x1b;
+            } else if (right > 0x134) {
+                right = 0x135;
+            } else if (bottom > 0xb0) {
+                bottom = 0xb1;
+            }
+            if (left < right && top < bottom)
+                gfx_blit_pcx_region(p, sx, sy, left, top,
+                                    right - left + 1, bottom - top + 1);
+        }
+    }
+    orig_vm_set_ax_dx(vm, 0, 0);
+}
 static int g_capture_requested;
 static int g_captured;
 static int g_waitkey_skip_first;
 static int g_cursor_script_enter;
+static const char *g_cursor_script;
+static int g_cursor_script_pos;
+static const char *g_key_script;
+static int g_key_script_pos;
 static uint8_t g_cap_fb[SCREEN_W * SCREEN_H];
 static uint8_t g_cap_pal[768];
 static void hook_waitkey(OrigVm *vm, void *u, uint32_t a)
@@ -316,6 +354,11 @@ static void hook_waitkey(OrigVm *vm, void *u, uint32_t a)
 static void hook_key_event(OrigVm *vm, void *u, uint32_t a)
 {
     (void)u; (void)a;
+    if (g_key_script && g_key_script[g_key_script_pos]) {
+        unsigned char c = (unsigned char)g_key_script[g_key_script_pos++];
+        orig_vm_set_ax_dx(vm, c, 0);
+        return;
+    }
     if (getenv("NM_HOOK_DEBUG")) fprintf(stderr, "KEYEVENT capture=%d cap=%d\n", g_capture_requested, g_captured);
     if (g_capture_requested && !g_captured) {
         memcpy(g_cap_fb, g_fb, sizeof(g_fb));
@@ -450,6 +493,11 @@ static void hook_cursor(OrigVm *vm, void *u, uint32_t a)
         orig_vm_set_ax_dx(vm, 0x0d, 0);
         return;
     }
+    if (g_cursor_script && g_cursor_script[g_cursor_script_pos]) {
+        unsigned char c = (unsigned char)g_cursor_script[g_cursor_script_pos++];
+        orig_vm_set_ax_dx(vm, c, 0);
+        return;
+    }
     int x = (int16_t)orig_vm_stack16(vm, 2);
     int y = (int16_t)orig_vm_stack16(vm, 3);
     int w = (int16_t)orig_vm_stack16(vm, 4);
@@ -520,7 +568,7 @@ static OrigVm *open_render_vm(void)
     orig_vm_add_hook(vm, 0x0a2d7, 0x0a2d7, hook_hof_load, NULL);
     orig_vm_add_hook(vm, 0x16019, 0x16019, hook_help_resource, NULL);
     orig_vm_add_hook(vm, 0x1638f, 0x1638f, hook_noop, NULL);
-    orig_vm_add_hook(vm, 0x120d2, 0x120d2, hook_noop, NULL);
+    orig_vm_add_hook(vm, 0x120d2, 0x120d2, hook_info_sprite, NULL);
     orig_vm_add_hook(vm, 0x15d7a, 0x15d7a, hook_noop, NULL);
     orig_vm_add_hook(vm, 0x0a2c0, 0x0a2c0, hook_noop, NULL);
     orig_vm_add_hook(vm, 0x13244, 0x13244, hook_joy_present, NULL);
@@ -1491,7 +1539,7 @@ static void test_erase_mode_oracle(void)
 
 static void test_info_oracle(void)
 {
-    static const int pages[] = { 0, 2, 3, 4, 5, 8, 9, 10 };
+    static const int pages[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 };
     for (size_t pi = 0; pi < sizeof(pages) / sizeof(pages[0]); pi++) {
         int page = pages[pi];
         g_case = "ui_info_oracle";
@@ -1526,6 +1574,125 @@ static void test_info_oracle(void)
     }
 }
 
+static void test_content_input_errors_oracle(void)
+{
+    static const struct {
+        const char *label;
+        int kind;       /* 1=range, 2=maxmult */
+        int substage;
+        const char *script;
+        const char *input;
+        int error;
+    } cases[] = {
+        { "content maxmult range error", 2, 0, "2\r", "2", 1 },
+        { "content range low error", 1, 0, "1\r", "1", 1 },
+        { "content range high error", 1, 1, "2\r99\r", "99", 1 },
+        { "content range order error", 1, 1, "10\r5\r", "5", 2 },
+    };
+    for (size_t ci = 0; ci < sizeof(cases) / sizeof(cases[0]); ci++) {
+        g_case = "ui_content_input_errors_oracle";
+        OrigVm *vm = open_render_vm();
+        orig_sync_cfg(vm);
+        init_ui_palette();
+        gfx_clear(0);
+        g_capture_requested = 1;
+        g_captured = 0;
+        g_cursor_script = cases[ci].script;
+        g_cursor_script_pos = 0;
+        uint16_t args[1] = { 0 };
+        int rc;
+        if (cases[ci].kind == 1)
+            rc = orig_vm_call(vm, 0x141eu, 0x0004u, args, 1, NULL, NULL);
+        else
+            rc = orig_vm_call(vm, 0x141eu, 0x1048u, NULL, 0, NULL, NULL);
+        g_cursor_script = NULL;
+        g_cursor_script_pos = 0;
+        if (rc != 0) {
+            g_failures++;
+            fprintf(stderr, "FAIL [%s] VM %s failed\n", g_case,
+                    cases[ci].label);
+        }
+        g_capture_requested = 0;
+        if (!g_captured) {
+            g_failures++;
+            fprintf(stderr, "FAIL [%s] no capture %s\n", g_case,
+                    cases[ci].label);
+        }
+        memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
+        memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
+        orig_vm_close(vm);
+
+        cfg_set_defaults();
+        ui_init();
+        ui_enter_option_content();
+        if (cases[ci].kind == 1) {
+            g_content_row = 0;
+            g_content_col = 1;
+            g_content_dialog = 1;
+            g_content_substage = cases[ci].substage;
+            g_content_range_lo_old = cfg_get_word(0x34);
+            g_content_range_hi_old = cfg_get_word(0x3e);
+            g_content_range_lo_new = 2;
+        } else {
+            g_content_row = 0;
+            g_content_dialog = 2;
+            g_content_substage = cases[ci].substage;
+            g_content_old_val = cfg_get_word(0x48);
+        }
+        strcpy(g_content_input, cases[ci].input);
+        g_content_error = cases[ci].error;
+        init_ui_palette();
+        gfx_clear(0);
+        if (cases[ci].kind == 1)
+            draw_content_range_dialog();
+        else
+            draw_content_maxmult_dialog();
+        compare_screen(cases[ci].label);
+        cfg_set_defaults();
+    }
+}
+
+static void test_content_ops_error_oracle(void)
+{
+    g_case = "ui_content_ops_error_oracle";
+    OrigVm *vm = open_render_vm();
+    cfg_set_defaults();
+    for (int k = 0; k < 4; k++) cfg_set_byte(0x4a + k, 0);
+    orig_sync_cfg_current(vm);
+    init_ui_palette();
+    gfx_clear(0);
+    g_capture_requested = 1;
+    g_captured = 0;
+    g_key_script = "\r";
+    g_key_script_pos = 0;
+    uint16_t args[1] = { 3 };
+    if (orig_vm_call(vm, 0x141eu, 0x03ccu, args, 1, NULL, NULL) != 0) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] VM ops error failed\n", g_case);
+    }
+    g_key_script = NULL;
+    g_key_script_pos = 0;
+    g_capture_requested = 0;
+    if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture\n", g_case); }
+    memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
+    memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
+    orig_vm_close(vm);
+
+    cfg_set_defaults();
+    for (int k = 0; k < 4; k++) cfg_set_byte(0x4a + k, 0);
+    ui_init();
+    ui_enter_option_content();
+    g_content_row = 3;
+    g_content_dialog = 3;
+    g_content_ops_row = 0;
+    g_content_error = 1;
+    init_ui_palette();
+    gfx_clear(0);
+    draw_content_ops_dialog();
+    compare_screen("content ops error modal");
+    cfg_set_defaults();
+}
+
 int main(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -1545,6 +1712,8 @@ int main(int argc, char **argv)
     test_content_maxmult_oracle();
     test_content_ops_oracle();
     test_content_help_oracle();
+    test_content_input_errors_oracle();
+    test_content_ops_error_oracle();
     test_password_prompt_oracle();
     test_password_rejected_oracle();
     test_password_editor_oracle();

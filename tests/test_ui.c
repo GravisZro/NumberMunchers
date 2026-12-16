@@ -322,7 +322,12 @@ static void test_password_flow(void)
     ui_key('9');
     ui_key(K_ENTER);
     check_i32("range out-of-bounds error", g_content_error, 1);
-    while (g_content_input[0]) ui_key(K_BACKSPACE);
+    ui_key(K_BACKSPACE);
+    check_i32("content error modal ignores non-dismiss key",
+              g_content_error == 1 && g_content_input[0] != 0, 1);
+    ui_key(K_SPACE);
+    check_i32("content error modal dismissed", g_content_error, 0);
+    check_i32("content error modal clears input", g_content_input[0], 0);
     ui_key('3');
     ui_key(K_ENTER);
     check_i32("range lower accepted only after both inputs", cfg_get_word(0x34), old_lo);
@@ -339,7 +344,8 @@ static void test_password_flow(void)
     ui_key('1');
     ui_key(K_ENTER); /* row0 allowed range 2..20 -> reject 1 */
     check_i32("row0 low below allowable error", g_content_error, 1);
-    while (g_content_input[0]) ui_key(K_BACKSPACE);
+    ui_key(K_SPACE);
+    check_i32("row0 low error clears input", g_content_input[0], 0);
     ui_key('1');
     ui_key('5');
     ui_key(K_ENTER);
@@ -348,10 +354,12 @@ static void test_password_flow(void)
     ui_key('0');
     ui_key(K_ENTER);
     check_i32("low>upper error", g_content_error, 2);
-    check_i32("low>upper restarts at low", g_content_substage, 0);
     check_i32("low>upper leaves cfg untouched",
               cfg_get_word(0x34) == 3 && cfg_get_word(0x3e) == 8, 1);
-    while (g_content_input[0]) ui_key(K_BACKSPACE);
+    ui_key(K_SPACE);
+    check_i32("low>upper dismiss clears error", g_content_error, 0);
+    check_i32("low>upper restarts at low", g_content_substage, 0);
+    check_i32("low>upper clears input", g_content_input[0], 0);
     ui_key('2');
     ui_key(K_ENTER);
     ui_key('9');

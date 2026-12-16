@@ -727,3 +727,26 @@ and text-only Information pages (now 57 original-vs-C pixel-oracle checks):
   release/sprite hooks for skipping non-target pages.  Text-only pages 0, 2,
   3, 4, 5, 8, 9 and 10 match original rendering byte-for-byte.
 
+Completed Information/instructions page oracle coverage for all 11 pages
+(0..10), including the sprite-bearing character/Troggle pages, by replaying
+`0x120d2 -> 0x11f26` sprite draws in the render oracle from original metadata
+arguments; total 60 original-vs-C UI screen checks at that point.
+
+Added content-editor error-modal pixel-oracle coverage via scripted original
+text/key input (`0x13d6e` cursor keys and `0xb125` widget keys).  This exposed
+and fixed the original validation feedback path:
+* Invalid range/max-multiplier input now displays the original centered
+  `0xc3` modal (`Allowable range: ...` / `The value entered      ` /
+  `must be in this range. `) plus the `0x46` `Press Space Bar to continue.`
+  footer over the dialog hierarchy; dismissing the modal clears the input and
+  returns to the same input substage (the low>upper error returns to the lower
+  limit input, preserving the underlying upper-limit glyph remnants behind
+  the modal exactly like `0x1451c`).
+* All-operations-off validation shows the original centered `0xc3` modal
+  `At least one operation must be` / `set to "on".                  ` with
+  the same footer; while that modal is active the ops base is redrawn without
+  the selection highlight, matching the original widget redraw.
+* Error modal waits ignore non-dismiss keys (only Space/Enter/Esc dismiss), now
+  reflected in the white-box UI tests; total UI pixel-oracle coverage is 65
+  screens.
+
