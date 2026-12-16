@@ -30,7 +30,7 @@ typedef struct {
 } NmBlob;
 
 #define NM_FONT8_COUNT 256
-#define NM_FONT5_COUNT 91
+#define NM_FONT5_COUNT 256
 #define NM_HELP_PAGES 11
 #define NM_HELP_LINES 17
 #define NM_HELP_COLS 40

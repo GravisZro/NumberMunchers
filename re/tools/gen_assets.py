@@ -128,14 +128,16 @@ for row in range(8):
         prev = f8[base + ((ch - 1) & 255)]
         bits7 = ((prev & 1) << 6) | ((cur >> 2) & 0x3f)
         font8[ch*8 + row] = (bits7 << 1) & 0xff
-# MECC5X8.GFT: proportional 5x8 font covering ASCII 0x20..0x7a (91 glyphs).
+# MECC5X8.GFT: proportional 5x8 font with 256 glyph slots (codes 0..255;
+# printable ASCII 0x20..0x7a plus the original low-code symbol glyphs used by
+# the Set Content editor).
 # Header table at file offset 0x54 has 257 cumulative bit offsets (one per
 # character code 0..255); glyph c occupies bits [table[c], table[c+1]) in each
 # of 8 row planes of 75 bytes starting at 0x256.
 f5 = read('original/MECC5X8.GFT')
 vals5 = struct.unpack('<257H', f5[0x54:0x54 + 514])
-FONT5_FIRST = 0x20
-FONT5_COUNT = 0x7a - 0x20 + 1
+FONT5_FIRST = 0
+FONT5_COUNT = 256
 font5 = bytearray(FONT5_COUNT * 8)
 font5_width = bytearray(FONT5_COUNT)
 for ch in range(FONT5_COUNT):
@@ -198,7 +200,7 @@ typedef struct {
 } NmBlob;
 
 #define NM_FONT8_COUNT 256
-#define NM_FONT5_COUNT 91
+#define NM_FONT5_COUNT 256
 #define NM_HELP_PAGES 11
 #define NM_HELP_LINES 17
 #define NM_HELP_COLS 40

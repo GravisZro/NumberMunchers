@@ -640,3 +640,24 @@ This exposed and fixed:
 * Erase-ALL footer text uses the original `DS:0x256c` string without a trailing
   newline, so the bottom box height/top and line positions match `0xa7e:0x658`.
 
+Extended the Unicorn UI pixel oracle to main menu, mode/Hall-of-Fame
+selection, prompt instructions, options menu, erase-all/erase-mode selection,
+the Set Content table, all four Set Content dialogs, and Help pages.  Fixes:
+* Footer text-box strings now match the original per-screen trailing-newline
+  behavior (Erase-ALL, Difficulty, erase selection, content screens).
+* `MECC5X8.GFT` now embeds all 256 glyph slots from the original font,
+  including low-code math symbols 0x02/0x04/0x06/0x08 used by Set Content;
+  `gfx` proportional measuring/rendering indexes by raw character code.
+* Set Content row layout now matches `0x15961`/`0x14af1`: 8x8 row labels at
+  x=5, padded field strings at x=93/125/193/257 (`" yes "`, `%4d - %-4d`,
+  `"  random  "`/`" in order "`, `" up to N "`), blank cells for Primes
+  sequence and non-applicable Other fields, and Challenge `" --- "` override
+  when at most one of the first five modes is enabled.
+* Set Content dialogs match their original geometry and dynamic field widths:
+  range labels at y=65/81/105/121 with helper-sized input boxes, max-multiplier
+  breakdown lines from `0x1513b` (`The highest munch-able number is ...` and
+  `( n x n = n )`), Operations rows spaced 24px in 8x8 font with selection
+  only on the Use column, and no non-original block cursor in static fields.
+* Content footer strings and max-multiplier/operations/help boxes now match
+  the original `0xa7e:658`/`0xa7e:0x906` text-box calls.
+

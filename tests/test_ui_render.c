@@ -71,6 +71,11 @@ static void hook_lineheight(OrigVm *vm, void *u, uint32_t a)
     (void)u; (void)a;
     orig_vm_set_ax_dx(vm, 9, 0);
 }
+static void hook_fontheight(OrigVm *vm, void *u, uint32_t a)
+{
+    (void)u; (void)a;
+    orig_vm_set_ax_dx(vm, 8, 0);
+}
 static void hook_textwidth(OrigVm *vm, void *u, uint32_t a)
 {
     (void)u; (void)a;
@@ -89,7 +94,7 @@ static void hook_textwidth(OrigVm *vm, void *u, uint32_t a)
     if (g_ref.font == 5) {
         for (int i = 0; i < n; i++) {
             unsigned char c = (unsigned char)buf[i];
-            if (c >= 0x20 && c <= 0x7a) w += nm_font5_width[c - 0x20];
+            w += nm_font5_width[c];
         }
     } else {
         for (int i = 0; i < n; i++)
@@ -139,8 +144,19 @@ static void hook_drawtext(OrigVm *vm, void *u, uint32_t a)
     if (getenv("NM_HOOK_DEBUG"))
         fprintf(stderr, "TEXT x=%d y=%d fg=%d font=%d [%s]\n",
                 g_ref.curx, g_ref.cury, g_ref.fg, g_ref.font, buf);
-    gfx_draw_text(g_ref.curx, g_ref.cury, buf, (uint8_t)g_ref.fg,
+    int penx = g_ref.curx;
+    gfx_draw_text(penx, g_ref.cury, buf, (uint8_t)g_ref.fg,
                   g_ref.font == 5 ? 5 : 8);
+    /* Original outtext advances the graphics cursor past the text. */
+    if (g_ref.font == 5) {
+        for (int i = 0; i < n; i++) {
+            unsigned char c = (unsigned char)buf[i];
+            penx += nm_font5_width[c];
+        }
+    } else {
+        penx += n * 8;
+    }
+    g_ref.curx = penx;
     orig_vm_set_ax_dx(vm, 0, 0);
 }
 static void hook_clear(OrigVm *vm, void *u, uint32_t a)
@@ -206,11 +222,45 @@ static void hook_ret_neg1(OrigVm *vm, void *u, uint32_t a)
     (void)u; (void)a;
     orig_vm_set_ax_dx(vm, 0xffff, 0xffff);
 }
+static int g_capture_requested;
+static int g_captured;
+static int g_waitkey_skip_first;
+static uint8_t g_cap_fb[SCREEN_W * SCREEN_H];
+static uint8_t g_cap_pal[768];
 static void hook_waitkey(OrigVm *vm, void *u, uint32_t a)
 {
     (void)u; (void)a;
+    if (g_waitkey_skip_first > 0) {
+        g_waitkey_skip_first--;
+        orig_vm_set_ax_dx(vm, 0x20, 0);
+        return;
+    }
+    if (g_capture_requested && !g_captured) {
+        memcpy(g_cap_fb, g_fb, sizeof(g_fb));
+        memcpy(g_cap_pal, g_pal, sizeof(g_pal));
+        g_captured = 1;
+    }
     /* Return ESC so one-shot screen routines terminate after drawing. */
     orig_vm_set_ax_dx(vm, 0x1b, 0);
+}
+
+static void hook_key_event(OrigVm *vm, void *u, uint32_t a)
+{
+    (void)u; (void)a;
+    if (getenv("NM_HOOK_DEBUG")) fprintf(stderr, "KEYEVENT capture=%d cap=%d\n", g_capture_requested, g_captured);
+    if (g_capture_requested && !g_captured) {
+        memcpy(g_cap_fb, g_fb, sizeof(g_fb));
+        memcpy(g_cap_pal, g_pal, sizeof(g_pal));
+        g_captured = 1;
+    }
+    /* Return ESC (the widget maps this through 0xb5f:0x3bb and exits). */
+    orig_vm_set_ax_dx(vm, 0x1b, 0);
+}
+static void hook_clear_nop(OrigVm *vm, void *u, uint32_t a)
+{
+    (void)u; (void)a;
+    /* Test pre-clears the framebuffer; ignore start/end clears. */
+    orig_vm_set_ax_dx(vm, 0, 0);
 }
 
 /* Reference generic Yes/No dialog used by hooked 0x1218:0xdef callers.
@@ -247,6 +297,11 @@ static void hook_yesno(OrigVm *vm, void *u, uint32_t a)
     uint16_t seg = orig_vm_stack16(vm, 3);
     int selected = orig_vm_stack16(vm, 4);
     ref_yesno(vm, off, seg, selected, 'N');
+    if (g_capture_requested && !g_captured) {
+        memcpy(g_cap_fb, g_fb, sizeof(g_fb));
+        memcpy(g_cap_pal, g_pal, sizeof(g_pal));
+        g_captured = 1;
+    }
 }
 
 static void patch_original_retf(OrigVm *vm, uint32_t addr)
@@ -265,6 +320,49 @@ static void patch_original_retf(OrigVm *vm, uint32_t addr)
     }
 }
 
+/* 0xa7e:0xb04 inverts a screen rectangle through the VGA driver.  The
+   original widget calls it to highlight the selected list row.  Replay that
+   operation directly on the reconstructed framebuffer. */
+static void hook_highlight_rect(OrigVm *vm, void *u, uint32_t a)
+{
+    (void)u; (void)a;
+    int x = (int16_t)orig_vm_stack16(vm, 2);
+    int y = (int16_t)orig_vm_stack16(vm, 3);
+    int hspan = (int16_t)orig_vm_stack16(vm, 5);
+    int vspan = (int16_t)orig_vm_stack16(vm, 4);
+    if (getenv("NM_HOOK_DEBUG"))
+        fprintf(stderr, "HILITE x=%d y=%d hspan=%d vspan=%d\n",
+                x, y, hspan, vspan);
+    int x2 = x + hspan, y2 = y + vspan;
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    if (x2 > 319) x2 = 319;
+    if (y2 > 199) y2 = 199;
+    for (int yy = y; yy <= y2; yy++)
+        for (int xx = x; xx <= x2; xx++) {
+            uint8_t *p = &g_fb[yy * SCREEN_W + xx];
+            *p = (uint8_t)(*p ^ 3);
+        }
+    orig_vm_set_ax_dx(vm, 0, 0);
+}
+
+static void hook_input_key(OrigVm *vm, void *u, uint32_t a)
+{
+    (void)u; (void)a;
+    if (g_capture_requested && !g_captured) {
+        memcpy(g_cap_fb, g_fb, sizeof(g_fb));
+        memcpy(g_cap_pal, g_pal, sizeof(g_pal));
+        g_captured = 1;
+    }
+    orig_vm_set_ax_dx(vm, 0x1b, 0);
+}
+
+static void hook_trace(OrigVm *vm, void *u, uint32_t a)
+{
+    (void)vm; (void)u;
+    if (getenv("NM_TRACE")) fprintf(stderr, "TRACE %x\n", a);
+}
+
 static OrigVm *open_render_vm(void)
 {
     OrigVm *vm = orig_vm_open(NM_ORIGINAL_EXE);
@@ -277,13 +375,14 @@ static OrigVm *open_render_vm(void)
     orig_vm_add_hook(vm, 0x36e0, 0x36e0, hook_getmaxx, NULL);
     orig_vm_add_hook(vm, 0x36ef, 0x36ef, hook_getmaxy, NULL);
     orig_vm_add_hook(vm, 0xaf30, 0xaf30, hook_lineheight, NULL);
+    orig_vm_add_hook(vm, 0xa7eb, 0xa7eb, hook_fontheight, NULL);
     orig_vm_add_hook(vm, 0xb404, 0xb404, hook_textwidth, NULL);
     orig_vm_add_hook(vm, 0x1cff8, 0x1cff8, hook_setfont, NULL);
     orig_vm_add_hook(vm, 0x1d79c, 0x1d79c, hook_settextcolor, NULL);
     orig_vm_add_hook(vm, 0x1d873, 0x1d873, hook_setstyle, NULL);
     orig_vm_add_hook(vm, 0x43c1, 0x43c1, hook_setcolor, NULL);
     orig_vm_add_hook(vm, 0x1398f, 0x1398f, hook_drawtext, NULL);
-    orig_vm_add_hook(vm, 0xa809, 0xa809, hook_clear, NULL);
+    orig_vm_add_hook(vm, 0xa809, 0xa809, hook_clear_nop, NULL);
     orig_vm_add_hook(vm, 0xa82b, 0xa82b, hook_fill_black, NULL);
     orig_vm_add_hook(vm, 0xa89e, 0xa89e, hook_rect, NULL);
     orig_vm_add_hook(vm, 0x4234, 0x4234, hook_line, NULL);
@@ -300,11 +399,37 @@ static OrigVm *open_render_vm(void)
     orig_vm_add_hook(vm, 0x166cf, 0x166cf, hook_noop, NULL);
     orig_vm_add_hook(vm, 0x167fb, 0x167fb, hook_noop, NULL);
     orig_vm_add_hook(vm, 0x16c2d, 0x16c2d, hook_noop, NULL);
+    orig_vm_add_hook(vm, 0xb125, 0xb125, hook_key_event, NULL);
+    orig_vm_add_hook(vm, 0xb2e4, 0xb2e4, hook_highlight_rect, NULL);
+    orig_vm_add_hook(vm, 0xbe9a, 0xbe9a, hook_noop, NULL);
+    orig_vm_add_hook(vm, 0x13a6a, 0x13a6a, hook_noop, NULL);
+    orig_vm_add_hook(vm, 0x13ee2, 0x13ee2, hook_input_key, NULL);
+    orig_vm_add_hook(vm, 0x3870, 0x3870, hook_noop, NULL);
+    if (getenv("NM_TRACE")) {
+        orig_vm_add_hook(vm, 0xe000, 0xeaff, hook_trace, NULL);
+        orig_vm_add_hook(vm, 0xdcc0, 0xddff, hook_trace, NULL);
+        orig_vm_add_hook(vm, 0xb2e0, 0xb3ff, hook_trace, NULL);
+        orig_vm_add_hook(vm, 0xe00b, 0xe00b, hook_trace, NULL);
+        orig_vm_add_hook(vm, 0xe091, 0xe091, hook_trace, NULL);
+        orig_vm_add_hook(vm, 0xe06c, 0xe06c, hook_trace, NULL);
+        orig_vm_add_hook(vm, 0xe08d, 0xe08d, hook_trace, NULL);
+        orig_vm_add_hook(vm, 0x15780, 0x15780, hook_trace, NULL);
+        orig_vm_add_hook(vm, 0x157dc, 0x157dc, hook_trace, NULL);
+        orig_vm_add_hook(vm, 0x15758, 0x15758, hook_trace, NULL);
+        orig_vm_add_hook(vm, 0xe1e7, 0xe1e7, hook_trace, NULL);
+        orig_vm_add_hook(vm, 0xe1ee, 0xe1ee, hook_trace, NULL);
+        orig_vm_add_hook(vm, 0xe222, 0xe222, hook_trace, NULL);
+        orig_vm_add_hook(vm, 0xe22e, 0xe22e, hook_trace, NULL);
+        orig_vm_add_hook(vm, 0xe78c, 0xe78c, hook_trace, NULL);
+        orig_vm_add_hook(vm, 0x1577b, 0x1577b, hook_trace, NULL);
+        orig_vm_add_hook(vm, 0x157dc, 0x157dc, hook_trace, NULL);
+    }
     static const uint32_t hooked[] = {
         0x3685, 0x36e0, 0x36ef, 0xaf30, 0xb404, 0x1cff8, 0x1d79c,
         0x1d873, 0x43c1, 0x1398f, 0xa809, 0xa82b, 0xa89e, 0x4234,
         0x12e80, 0xb416, 0xb060, 0xb389, 0x12f6f, 0x10d2b, 0x10d20,
-        0x12b1f, 0x1220d, 0x166cf, 0x167fb, 0x16c2d
+        0x12b1f, 0x1220d, 0x166cf, 0x167fb, 0x16c2d, 0xb125, 0xb2e4,
+        0xbe9a, 0x13a6a, 0x13ee2, 0x3870, 0xa7eb
     };
     for (size_t i = 0; i < sizeof(hooked) / sizeof(hooked[0]); i++)
         patch_original_retf(vm, hooked[i]);
@@ -312,6 +437,39 @@ static OrigVm *open_render_vm(void)
     g_ref.font = 8;
     g_ref.fg = 3; g_ref.bgi = 3;
     return vm;
+}
+
+/* Mirror the original 0x0bf91 config loader: copy C cfg fields into the
+   original DGROUP runtime globals and rebuild the 0x1fea content table via
+   0x141e:0x1a2c. */
+static void orig_sync_cfg(OrigVm *vm)
+{
+    cfg_set_defaults();
+    orig_vm_ds_write(vm, 0x5764, g_cfg + 0x53, 50);
+    orig_vm_ds_write(vm, 0x598a, g_cfg + 0x153, 10);
+    for (int i = 0; i < 6; i++) {
+        orig_vm_ds_write8(vm, 0x5a5a + i, g_cfg[0x28 + i]);
+        orig_vm_ds_write8(vm, 0x5a60 + i, g_cfg[0x2e + i]);
+    }
+    for (int i = 0; i < 5; i++) {
+        orig_vm_ds_write16(vm, 0x5a66 + i * 2,
+                           (uint16_t)cfg_get_word(0x34 + i * 2));
+        orig_vm_ds_write16(vm, 0x5a70 + i * 2,
+                           (uint16_t)cfg_get_word(0x3e + i * 2));
+    }
+    orig_vm_ds_write16(vm, 0x5a7a, (uint16_t)cfg_get_word(0x48));
+    for (int i = 0; i < 4; i++) {
+        orig_vm_ds_write8(vm, 0x5a7c + i, g_cfg[0x4a + i]);
+        orig_vm_ds_write8(vm, 0x5a80 + i, g_cfg[0x4e + i]);
+    }
+    orig_vm_ds_write16(vm, 0x5aae, (uint16_t)cfg_get_word(0x26));
+    orig_vm_ds_write16(vm, 0x5f5e, (uint16_t)cfg_get_word(0x26));
+    orig_vm_ds_write16(vm, 0x596e, (uint16_t)cfg_get_word(0x15e));
+    orig_vm_ds_write8(vm, 0x5aaa, g_cfg[0x52]);
+    if (orig_vm_call(vm, 0x141eu, 0x1a2cu, NULL, 0, NULL, NULL) != 0) {
+        fprintf(stderr, "orig_sync_cfg: 0x1a2c failed\n");
+        exit(2);
+    }
 }
 
 static void save_ref(void)
@@ -492,6 +650,374 @@ static void test_play_again_oracle(void)
     compare_screen("play again prompt");
 }
 
+static void test_difficulty_oracle(void)
+{
+    g_case = "ui_difficulty_oracle";
+    OrigVm *vm = open_render_vm();
+    cfg_set_defaults();
+    int d = cfg_get_word(0x26);
+    if (d < 0 || d > 10) d = 0;
+    orig_vm_ds_write16(vm, 0x5f5e, (uint16_t)d);
+    init_ui_palette();
+    gfx_clear(0);
+    g_capture_requested = 1;
+    g_captured = 0;
+    uint16_t args[1] = { (uint16_t)d };
+    if (orig_vm_call(vm, 0x141eu, 0x14a3u, args, 1, NULL, NULL) != 0) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] VM difficulty failed\n", g_case);
+    }
+    g_capture_requested = 0;
+    if (!g_captured) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] no capture\n", g_case);
+    }
+    memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
+    memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
+    orig_vm_close(vm);
+
+    cfg_set_defaults();
+    ui_enter_option_difficulty();
+    init_ui_palette();
+    gfx_clear(0);
+    draw_option_difficulty();
+    compare_screen("difficulty screen");
+}
+
+static void test_prompt_instructions_oracle(void)
+{
+    g_case = "ui_prompt_instructions_oracle";
+    OrigVm *vm = open_render_vm();
+    init_ui_palette();
+    gfx_clear(0);
+    g_capture_requested = 1;
+    g_captured = 0;
+    if (orig_vm_call(vm, 0x1218u, 0x08eau, NULL, 0, NULL, NULL) != 0) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] VM prompt failed\n", g_case);
+    }
+    g_capture_requested = 0;
+    if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture\n", g_case); }
+    memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
+    memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
+    orig_vm_close(vm);
+
+    cfg_set_defaults();
+    ui_init();
+    g_prompt_return = 1; /* No selected */
+    init_ui_palette();
+    gfx_clear(0);
+    draw_prompt_instructions();
+    compare_screen("instructions prompt");
+}
+
+static void test_options_oracle(void)
+{
+    g_case = "ui_options_oracle";
+    OrigVm *vm = open_render_vm();
+    orig_vm_ds_write8(vm, 0x598a, 0); /* no password */
+    init_ui_palette();
+    gfx_clear(0);
+    g_capture_requested = 1;
+    g_captured = 0;
+    if (orig_vm_call(vm, 0x0ea2u, 0x03d1u, NULL, 0, NULL, NULL) != 0) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] VM options failed\n", g_case);
+    }
+    g_capture_requested = 0;
+    if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture\n", g_case); }
+    memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
+    memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
+    orig_vm_close(vm);
+
+    cfg_set_defaults();
+    ui_init();
+    ui_enter_options();
+    init_ui_palette();
+    gfx_clear(0);
+    draw_options();
+    compare_screen("options menu");
+}
+
+static void test_erase_select_oracle(void)
+{
+    g_case = "ui_erase_select_oracle";
+    OrigVm *vm = open_render_vm();
+    for (int i = 0; i < 6; i++) orig_vm_ds_write8(vm, 0x5a5a + i, 1);
+    init_ui_palette();
+    gfx_clear(0);
+    g_capture_requested = 1;
+    g_captured = 0;
+    if (orig_vm_call(vm, 0x141eu, 0x160eu, NULL, 0, NULL, NULL) != 0) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] VM erase-select failed\n", g_case);
+    }
+    g_capture_requested = 0;
+    if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture\n", g_case); }
+    memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
+    memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
+    orig_vm_close(vm);
+
+    cfg_set_defaults();
+    ui_init();
+    ui_enter_option_erase();
+    init_ui_palette();
+    gfx_clear(0);
+    draw_option_erase();
+    compare_screen("erase Hall select");
+}
+
+static void test_main_menu_oracle(void)
+{
+    g_case = "ui_main_menu_oracle";
+    OrigVm *vm = open_render_vm();
+    init_ui_palette();
+    gfx_clear(0);
+    g_capture_requested = 1;
+    g_captured = 0;
+    if (orig_vm_call(vm, 0x0d43u, 0x13b3u, NULL, 0, NULL, NULL) != 0) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] VM main-menu failed\n", g_case);
+    }
+    g_capture_requested = 0;
+    if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture\n", g_case); }
+    memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
+    memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
+    orig_vm_close(vm);
+
+    cfg_set_defaults();
+    ui_init();
+    init_ui_palette();
+    gfx_clear(0);
+    draw_main_menu();
+    compare_screen("main menu");
+}
+
+static void test_mode_select_oracle(void)
+{
+    g_case = "ui_mode_select_oracle";
+    OrigVm *vm = open_render_vm();
+    for (int i = 0; i < 6; i++) orig_vm_ds_write8(vm, 0x5a5a + i, 1);
+    orig_vm_ds_write16(vm, 0x6042, 0);
+    init_ui_palette();
+    gfx_clear(0);
+    g_capture_requested = 1;
+    g_captured = 0;
+    uint16_t args[2] = { 0, 0 };
+    if (orig_vm_call(vm, 0x1218u, 0x09edu, args, 2, NULL, NULL) != 0) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] VM mode-select failed\n", g_case);
+    }
+    g_capture_requested = 0;
+    if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture\n", g_case); }
+    memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
+    memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
+    orig_vm_close(vm);
+
+    cfg_set_defaults();
+    ui_init();
+    ui_enter_mode_select(0);
+    init_ui_palette();
+    gfx_clear(0);
+    draw_mode_select();
+    compare_screen("mode select");
+}
+
+static void test_hof_select_oracle(void)
+{
+    g_case = "ui_hof_select_oracle";
+    OrigVm *vm = open_render_vm();
+    for (int i = 0; i < 6; i++) orig_vm_ds_write8(vm, 0x5a5a + i, 1);
+    orig_vm_ds_write16(vm, 0x6042, 0);
+    init_ui_palette();
+    gfx_clear(0);
+    g_capture_requested = 1;
+    g_captured = 0;
+    uint16_t args[2] = { 0, 1 };
+    if (orig_vm_call(vm, 0x1218u, 0x09edu, args, 2, NULL, NULL) != 0) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] VM hof-select failed\n", g_case);
+    }
+    g_capture_requested = 0;
+    if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture\n", g_case); }
+    memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
+    memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
+    orig_vm_close(vm);
+
+    cfg_set_defaults();
+    ui_init();
+    ui_enter_hof_select();
+    init_ui_palette();
+    gfx_clear(0);
+    draw_hof_select();
+    compare_screen("Hall of Fame select");
+}
+
+static void test_content_oracle(void)
+{
+    g_case = "ui_content_oracle";
+    OrigVm *vm = open_render_vm();
+    orig_sync_cfg(vm);
+    init_ui_palette();
+    gfx_clear(0);
+    g_capture_requested = 1;
+    g_captured = 0;
+    if (orig_vm_call(vm, 0x141eu, 0x06bcu, NULL, 0, NULL, NULL) != 0) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] VM content failed\n", g_case);
+    }
+    g_capture_requested = 0;
+    if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture\n", g_case); }
+    memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
+    memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
+    orig_vm_close(vm);
+
+    cfg_set_defaults();
+    ui_init();
+    ui_enter_option_content();
+    init_ui_palette();
+    gfx_clear(0);
+    draw_option_content();
+    compare_screen("Set Content screen");
+}
+
+static void test_content_range_oracle(void)
+{
+    g_case = "ui_content_range_oracle";
+    OrigVm *vm = open_render_vm();
+    orig_sync_cfg(vm);
+    init_ui_palette();
+    gfx_clear(0);
+    g_capture_requested = 1;
+    g_captured = 0;
+    uint16_t args[1] = { 0 };
+    if (orig_vm_call(vm, 0x141eu, 0x0004u, args, 1, NULL, NULL) != 0) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] VM range dialog failed\n", g_case);
+    }
+    g_capture_requested = 0;
+    if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture\n", g_case); }
+    memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
+    memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
+    orig_vm_close(vm);
+
+    cfg_set_defaults();
+    ui_init();
+    ui_enter_option_content();
+    g_content_row = 0;
+    g_content_col = 1;
+    g_content_dialog = 1;
+    g_content_substage = 0;
+    g_content_input[0] = 0;
+    g_content_error = 0;
+    init_ui_palette();
+    gfx_clear(0);
+    draw_content_range_dialog();
+    compare_screen("content range dialog");
+}
+
+static void test_content_maxmult_oracle(void)
+{
+    g_case = "ui_content_maxmult_oracle";
+    OrigVm *vm = open_render_vm();
+    orig_sync_cfg(vm);
+    init_ui_palette();
+    gfx_clear(0);
+    g_capture_requested = 1;
+    g_captured = 0;
+    if (orig_vm_call(vm, 0x141eu, 0x1048u, NULL, 0, NULL, NULL) != 0) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] VM maxmult dialog failed\n", g_case);
+    }
+    g_capture_requested = 0;
+    if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture\n", g_case); }
+    memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
+    memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
+    orig_vm_close(vm);
+
+    cfg_set_defaults();
+    ui_init();
+    ui_enter_option_content();
+    g_content_row = 0;
+    g_content_dialog = 2;
+    g_content_substage = 0;
+    g_content_input[0] = 0;
+    g_content_error = 0;
+    init_ui_palette();
+    gfx_clear(0);
+    draw_content_maxmult_dialog();
+    compare_screen("content maxmult dialog");
+}
+
+static void test_content_ops_oracle(void)
+{
+    g_case = "ui_content_ops_oracle";
+    OrigVm *vm = open_render_vm();
+    orig_sync_cfg(vm);
+    init_ui_palette();
+    gfx_clear(0);
+    g_capture_requested = 1;
+    g_captured = 0;
+    uint16_t args[1] = { 3 };
+    if (orig_vm_call(vm, 0x141eu, 0x03ccu, args, 1, NULL, NULL) != 0) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] VM ops dialog failed\n", g_case);
+    }
+    g_capture_requested = 0;
+    if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture\n", g_case); }
+    memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
+    memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
+    orig_vm_close(vm);
+
+    cfg_set_defaults();
+    ui_init();
+    ui_enter_option_content();
+    g_content_row = 3;
+    g_content_dialog = 3;
+    g_content_ops_row = 0;
+    g_content_error = 0;
+    init_ui_palette();
+    gfx_clear(0);
+    draw_content_ops_dialog();
+    compare_screen("content ops dialog");
+}
+
+static void test_content_help_oracle(void)
+{
+    for (int page = 0; page < 2; page++) {
+        g_case = page == 0 ? "ui_content_help_oracle" :
+                             "ui_content_help2_oracle";
+        OrigVm *vm = open_render_vm();
+        orig_sync_cfg(vm);
+        init_ui_palette();
+        gfx_clear(0);
+        g_capture_requested = 1;
+        g_captured = 0;
+        g_waitkey_skip_first = page;
+        if (orig_vm_call(vm, 0x141eu, 0x0f01u, NULL, 0, NULL, NULL) != 0) {
+            g_failures++;
+            fprintf(stderr, "FAIL [%s] VM help dialog failed\n", g_case);
+        }
+        g_waitkey_skip_first = 0;
+        g_capture_requested = 0;
+        if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture\n", g_case); }
+        memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
+        memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
+        orig_vm_close(vm);
+
+        cfg_set_defaults();
+        ui_init();
+        ui_enter_option_content();
+        g_content_dialog = 4;
+        g_content_substage = page;
+        init_ui_palette();
+        gfx_clear(0);
+        draw_content_help_dialog();
+        compare_screen(page == 0 ? "content help page 1" :
+                                   "content help page 2");
+    }
+}
+
 int main(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -499,6 +1025,18 @@ int main(int argc, char **argv)
     test_title_oracle();
     test_erase_all_oracle();
     test_play_again_oracle();
+    test_difficulty_oracle();
+    test_prompt_instructions_oracle();
+    test_options_oracle();
+    test_erase_select_oracle();
+    test_main_menu_oracle();
+    test_mode_select_oracle();
+    test_hof_select_oracle();
+    test_content_oracle();
+    test_content_range_oracle();
+    test_content_maxmult_oracle();
+    test_content_ops_oracle();
+    test_content_help_oracle();
     if (g_failures) {
         fprintf(stderr, "%d/%d checks failed\n", g_failures, g_checks);
         return 1;

@@ -760,7 +760,7 @@ static void draw_option_difficulty(void) {
     gfx_draw_text(5 + 19 * 8, 25, nm_difficulty_names[d], ui_fg(), 8);
     gfx_draw_text(5, 37, "Choose a level:", ui_fg(), 8);
     draw_text_box(0x04, 172, 3, 0, 3,
-        "Use Arrows to move, then press Enter.\nEscape: Options Menu\n");
+        "Use Arrows to move, then press Enter.\nEscape: Options Menu");
     for (int i = 0; i < 11; i++) {
         int y = 49 + i * 11;
         draw_list_item(50, y, nm_difficulty_names[i], i + 1, 1,
@@ -768,14 +768,19 @@ static void draw_option_difficulty(void) {
     }
 }
 
-static void draw_field_value(int x, int y, const char *txt, int selected) {
-    int w = gfx_text_width(txt, 5);
+static void draw_field_value_font(int x, int y, const char *txt,
+                                  int selected, int font) {
+    int w = gfx_text_width(txt, font);
     if (selected) {
         gfx_fill_rect(x - 2, y - 1, x + w + 2, y + 8, ui_fg());
-        gfx_draw_text(x, y, txt, 0, 5);
+        gfx_draw_text(x, y, txt, 0, font);
     } else {
-        gfx_draw_text(x, y, txt, ui_fg(), 5);
+        gfx_draw_text(x, y, txt, ui_fg(), font);
     }
+}
+
+static void draw_field_value(int x, int y, const char *txt, int selected) {
+    draw_field_value_font(x, y, txt, selected, 5);
 }
 
 static const char *content_row_name(int r) {
@@ -806,24 +811,25 @@ static void draw_content_range_dialog(void) {
     gfx_draw_text(5, 65, "Current lower limit:", ui_fg(), 8);
     snprintf(buf, sizeof(buf), "%d", lo);
     gfx_draw_text(197, 65, buf, ui_fg(), 8);
-    gfx_draw_text(5, 121, "Current upper limit: ", ui_fg(), 8);
+    gfx_draw_text(5, 105, "Current upper limit: ", ui_fg(), 8);
     snprintf(buf, sizeof(buf), "%d", hi);
-    gfx_draw_text(197, 121, buf, ui_fg(), 8);
+    gfx_draw_text(197, 105, buf, ui_fg(), 8);
     gfx_draw_text(5, 81, "Enter new lower limit:", ui_fg(), 8);
-    gfx_draw_text(5, 137, "Enter new upper limit:", ui_fg(), 8);
-    /* 0xa7e:0x2e3 fields at x=192, lower y=73..92 / upper y=113..132. */
-    gfx_fill_rect(192, 73, 268, 92, 0);
-    gfx_rect(192, 73, 268, 92, ui_fg());
-    gfx_fill_rect(192, 113, 268, 132, 0);
-    gfx_rect(192, 113, 268, 132, ui_fg());
+    gfx_draw_text(5, 121, "Enter new upper limit:", ui_fg(), 8);
+    /* 0xa7e:0x2e3 fields at x=192; width = 8*(digits+1)+10 using the
+       allowable upper-limit digit count; inner text area x=197. */
+    int ah = nm_content_allow_hi[r];
+    int digits = 0;
+    do { digits++; ah /= 10; } while (ah > 0);
+    int fx2 = 192 + 8 * (digits + 1) + 10;
+    gfx_fill_rect(192, 73, fx2, 92, 0);
+    gfx_rect(192, 73, fx2, 92, ui_fg());
+    gfx_fill_rect(192, 113, fx2, 132, 0);
+    gfx_rect(192, 113, fx2, 132, ui_fg());
     if (g_content_substage == 0) {
         gfx_draw_text(197, 78, g_content_input, ui_fg(), 8);
-        gfx_fill_rect(197 + (int)strlen(g_content_input) * 8, 78,
-                      204 + (int)strlen(g_content_input) * 8, 85, ui_fg());
     } else {
         gfx_draw_text(197, 118, g_content_input, ui_fg(), 8);
-        gfx_fill_rect(197 + (int)strlen(g_content_input) * 8, 118,
-                      204 + (int)strlen(g_content_input) * 8, 125, ui_fg());
     }
     if (g_content_error) {
         gfx_draw_text(5, 157,
@@ -849,12 +855,39 @@ static void draw_content_maxmult_dialog(void) {
     gfx_draw_text(5, 57, buf, ui_fg(), 8);
     if (g_content_substage == 0) {
         gfx_draw_text(5, 89, "Enter the max. multiplier:", ui_fg(), 8);
-        gfx_draw_text(5, 105, "(Allowable range: 3 - 50)", ui_fg(), 8);
-        gfx_fill_rect(220, 81, 280, 100, 0);
-        gfx_rect(220, 81, 280, 100, ui_fg());
+        gfx_draw_text(8, 105, "(Allowable range: 3 - 50)", ui_fg(), 8);
+        gfx_fill_rect(220, 81, 254, 100, 0);
+        gfx_rect(220, 81, 254, 100, ui_fg());
         gfx_draw_text(225, 86, g_content_input, ui_fg(), 8);
-        gfx_fill_rect(225 + (int)strlen(g_content_input) * 8, 86,
-                      232 + (int)strlen(g_content_input) * 8, 93, ui_fg());
+        /* 0x1513b: highest munchable / product breakdown always shown. */
+        int product = hi * maxm;
+        char num[32], prod[32];
+        snprintf(num, sizeof(num), "%d", hi);
+        snprintf(prod, sizeof(prod), "%d", product);
+        const char *calc1 = "The highest munch-able number is ";
+        int px = 5;
+        gfx_draw_text(px, 129, calc1, ui_fg(), 8);
+        px += (int)strlen(calc1) * 8;
+        gfx_draw_text(px, 129, prod, ui_fg(), 8);
+        px += (int)strlen(prod) * 8;
+        gfx_draw_text(px, 129, ".", ui_fg(), 8);
+
+        snprintf(num, sizeof(num), "%d", maxm);
+        px = 8;
+        gfx_draw_text(px, 139, "( ", ui_fg(), 8);
+        px += 2 * 8;
+        gfx_draw_text(px, 139, num, ui_fg(), 8);
+        px += (int)strlen(num) * 8;
+        gfx_draw_text(px, 139, " \x06 ", ui_fg(), 8);
+        px += 3 * 8;
+        snprintf(num, sizeof(num), "%d", hi);
+        gfx_draw_text(px, 139, num, ui_fg(), 8);
+        px += (int)strlen(num) * 8;
+        gfx_draw_text(px, 139, " = ", ui_fg(), 8);
+        px += 3 * 8;
+        gfx_draw_text(px, 139, prod, ui_fg(), 8);
+        px += (int)strlen(prod) * 8;
+        gfx_draw_text(px, 139, " )", ui_fg(), 8);
         if (g_content_error)
             gfx_draw_text(5, 121,
                 "The value entered must be in this range.", ui_fg(), 8);
@@ -875,7 +908,7 @@ static void draw_content_ops_dialog(void) {
     draw_text_box(0x48, 0, 3, 0, 3,
                   r == 3 ? "Modify Other: Equality " :
                            "Modify Other: Inequality ");
-    gfx_draw_text(21, 33, "Operation", ui_fg(), 8);
+    gfx_draw_text(5, 33, "Operation", ui_fg(), 8);
     gfx_draw_text(200, 33, "Use", ui_fg(), 8);
     static const char *ops[4] = {
         "Addition ( \x02 )", "Subtraction ( \x04 )",
@@ -883,17 +916,17 @@ static void draw_content_ops_dialog(void) {
     };
     int base = (r == 3) ? 0x4a : 0x4e;
     for (int k = 0; k < 4; k++) {
-        int y = 49 + k * 16;
-        draw_field_value(5, y, ops[k], k == g_content_ops_row);
-        draw_field_value(200, y, cfg_get_byte(base + k) ? " on " : " off ",
-                         k == g_content_ops_row);
+        int y = 49 + k * 24;
+        gfx_draw_text(5, y, ops[k], ui_fg(), 8);
+        draw_field_value_font(200, y, cfg_get_byte(base + k) ? " on " : " off ",
+                              k == g_content_ops_row, 8);
     }
     if (g_content_error)
-        gfx_draw_text(5, 125, "At least one operation must be selected.",
+        gfx_draw_text(5, 145, "At least one operation must be selected.",
                       ui_fg(), 8);
     draw_text_box(0x04, 172, 3, 0, 3,
         "Use Arrows to move, Space Bar to change.\n"
-        "Press Enter to accept changes.\nEscape: Cancel changes\n");
+        "Press Enter to accept changes.\nEscape: Cancel changes");
 }
 
 static void draw_content_help_dialog(void) {
@@ -947,46 +980,53 @@ static void draw_option_content(void) {
     gfx_draw_text(263, 41, "Other", ui_fg(), 8);
     for (int r = 0; r < 6; r++) {
         int y = 60 + r * 16;
-        gfx_draw_text(5, y, content_row_name(r), ui_fg(), 5);
+        gfx_draw_text(5, y, content_row_name(r), ui_fg(), 8);
         int use = cfg_get_byte(0x28 + r);
-        draw_field_value(96, y, use ? "yes" : "no",
+        const char *usetext = use ? " yes " : " no ";
+        if (r == 5) {
+            int enabled = 0;
+            for (int k = 0; k < 5; k++)
+                if (cfg_get_byte(0x28 + k)) enabled++;
+            if (enabled <= 1) usetext = " --- ";
+        }
+        draw_field_value(93, y, usetext,
                          r == g_content_row && g_content_col == 0);
+        if (r == 5) continue;
         char rangebuf[32], seqbuf[16], otherbuf[16];
         int low = cfg_get_word(0x34 + r * 2);
         int high = cfg_get_word(0x3e + r * 2);
         int seq = cfg_get_byte(0x2e + r);
-        if (r < 5) {
-            snprintf(rangebuf, sizeof(rangebuf), "%d - %d", low, high);
-            if (r == 2) snprintf(seqbuf, sizeof(seqbuf), "---");
-            else snprintf(seqbuf, sizeof(seqbuf), "%s",
-                          seq == 1 ? "in order" : "random");
-        } else {
-            strcpy(rangebuf, "---");
-            strcpy(seqbuf, "---");
-        }
-        draw_field_value(128, y, rangebuf,
+        snprintf(rangebuf, sizeof(rangebuf), "%4d - %-4d", low, high);
+        draw_field_value(125, y, rangebuf,
                          r == g_content_row && g_content_col == 1);
-        draw_field_value(193, y, seqbuf,
-                         r == g_content_row && g_content_col == 2);
-        otherbuf[0] = 0;
+        if (r != 2) {
+            snprintf(seqbuf, sizeof(seqbuf), "%s",
+                     seq == 1 ? " in order " : "  random  ");
+            draw_field_value(193, y, seqbuf,
+                             r == g_content_row && g_content_col == 2);
+        }
         if (r == 0) {
-            snprintf(otherbuf, sizeof(otherbuf), "x %d", cfg_get_word(0x48));
+            snprintf(otherbuf, sizeof(otherbuf), " up to %d ",
+                     cfg_get_word(0x48));
+            draw_field_value(257, y, otherbuf,
+                             r == g_content_row && g_content_col == 3);
         } else if (r == 3 || r == 4) {
             int base = (r == 3) ? 0x4a : 0x4e;
-            char ops[5];
-            for (int k = 0; k < 4; k++)
-                ops[k] = cfg_get_byte(base + k) ? "+-*/"[k] : ' ';
-            ops[4] = 0;
-            snprintf(otherbuf, sizeof(otherbuf), "%s", ops);
-        } else {
-            strcpy(otherbuf, "---");
+            char ops[10];
+            ops[0] = ' ';
+            for (int k = 0; k < 4; k++) {
+                ops[1 + k * 2] = cfg_get_byte(base + k) ?
+                                 (char)(2 + k * 2) : ' ';
+                ops[2 + k * 2] = ' ';
+            }
+            ops[9] = 0;
+            draw_field_value(257, y, ops,
+                             r == g_content_row && g_content_col == 3);
         }
-        draw_field_value(263, y, otherbuf,
-                         r == g_content_row && g_content_col == 3);
     }
     draw_text_box(0x04, 172, 3, 0, 3,
         "Use Arrows to move, Space Bar to change.\n"
-        "Press Enter to accept changes.\nEscape: Cancel changes\n");
+        "Press Enter to accept changes.\nEscape: Cancel changes");
     /* F1: Help at bottom-right (0x14aa5..0x14ae2) */
     gfx_draw_text(319 - 9 * 8, 190, "F1: Help ", ui_fg(), 8);
 }
@@ -1015,7 +1055,7 @@ static void draw_option_erase(void) {
     draw_text_box(0x48, 0, 3, 0, 3, "Select Hall of Fame");
     gfx_draw_text(5, 41, "Choose a Hall of Fame to erase:", ui_fg(), 8);
     draw_text_box(0x04, 172, 3, 0, 3,
-        "Use Arrows to move, then press Enter.\nEscape: Options Menu\n");
+        "Use Arrows to move, then press Enter.\nEscape: Options Menu");
     /* The original list table DS:0x4e8 always contains all six modes (not
        just the enabled subset) followed by the dynamically supplied
        " Erase ALL Lists " entry at index 7 (1-based). */
