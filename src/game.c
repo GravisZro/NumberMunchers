@@ -142,6 +142,7 @@ void game_get_render_state(GameRenderState *state) {
     state->scene_image = g_scene_image;
     state->speed_x = g_speed_x;
     state->speed_y = g_speed_y;
+    state->entry_wipe_stage = g_game_entry_wipe;
 }
 
 /* 0xa15d: mark cell dirty */

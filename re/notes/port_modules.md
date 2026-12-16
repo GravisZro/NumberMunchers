@@ -482,3 +482,14 @@ including odd composites using a patched integer-sqrt stub in place of the
 Turbo C x87-emulator `INT 37h` block, verifying both divisor output strings
 and RNG consumption.
 
+`tests/test_cutscene.c` now also calls the transition-integration checks that
+were previously defined (and adds `c_level_clear_cartoon_cycle`): a level-3
+board clear runs through the deferred wait15 window, prepares the shuffled
+cartoon order, starts the chosen scene, advances cyan/white transitions into
+scene play, runs the full script animation to teardown, verifies the
+interruptible 50-tick teardown hold and 15-tick sound wait, and confirms the
+scene bank is cleared and level 4 starts with no pending board clear.  Board
+rendering also preserves the pre-wipe palette (DAC entry 0 black) during the
+first board-entry wipe so the palette changes exactly between the cyan wipe
+and the centre-out dark-blue wipe.
+

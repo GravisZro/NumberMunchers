@@ -721,7 +721,7 @@ static void test_c_transition_integration(void)
     check_i32("palette entry2 blue component", g_pal[2], 121);
     check_i32("phase2 centre-out centre revealed",
               g_fb[100 * SCREEN_W + 160], 0);
-    check_i32("phase2 edge still cyan", g_fb[100 * SCREEN_W + 5], 11);
+    check_i32("phase2 edge still cyan", g_fb[50 * SCREEN_W + 5], 11);
     check_i32("phase2 corner still cyan", g_fb[0], 11);
 
     for (int f = 0; f < 15; f++) {
@@ -803,6 +803,102 @@ static void test_c_transition_integration(void)
     g_game_entry_wipe = 0;
 }
 
+/* End-to-end C integration from a level-3 board clear through the deferred
+   15-tick wait, cartoon selection, complete scene play, interruptible
+   teardown hold, sound wait and next-level setup. */
+static void test_c_level_clear_cartoon_cycle(void)
+{
+    g_case = "c_level_clear_cartoon_cycle";
+    cfg_set_defaults();
+    game_init_rng();
+    ui_init();
+    g_speed_detected = 1;
+    g_speed_x = 12;
+    g_speed_y = 10;
+    nm_seed_rng(0x13579u);
+    game_start(0);
+    gfx_transition_cancel();
+    g_game_entry_wipe = 0;
+    g_game_entry_wipe_fresh = 0;
+    g_pal[0] = 0; g_pal[1] = 0; g_pal[2] = 121;
+
+    g_game.level = 3;
+    g_cartoon_order_index = 0;
+    memset(g_game.cell_value, 0, sizeof(g_game.cell_value));
+    if (board_clear_check_a183() != 0) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] empty board still reported positive cells\n",
+                g_case);
+        return;
+    }
+    check_i32("level clear pending", g_level_clear_pending, 1);
+
+    /* Wait for the original 16 tick transitions in the deferred wait15. */
+    int wait_frames = 0;
+    while (wait_frames < 200 &&
+           !(g_scene_active && g_scene_phase == SCENE_CYAN_WIPE)) {
+        game_update(1);
+        wait_frames++;
+    }
+    check_i32("level clear wait entered cartoon", g_scene_active, 1);
+    check_i32("level clear wait ended in cyan wipe",
+              g_scene_phase, SCENE_CYAN_WIPE);
+    check_i32("level clear wait frame count near 16 public ticks",
+              wait_frames >= 32 && wait_frames <= 35, 1);
+    int first_scene = g_cartoon_order[0];
+    check_i32("pending scene matches shuffled order 0",
+              g_scene_pending_idx, first_scene);
+    check_i32("cartoon order index still 0 during first scene",
+              g_cartoon_order_index, 0);
+    check_i32("level still 3 during cartoon", g_game.level, 3);
+
+    /* Advance through the cyan hold, white wipe, pre-music delay to play. */
+    int to_play = 0;
+    while (to_play < 200 && g_scene_phase != SCENE_PLAY) {
+        game_update(1);
+        to_play++;
+    }
+    check_i32("cartoon reached play phase", g_scene_phase, SCENE_PLAY);
+    check_i32("cartoon scene resources valid", g_scene.valid, 1);
+    check_i32("cartoon scene ADLI bank", sound_get_adli_bank(), 11 + first_scene);
+    check_i32("cartoon scene bank active", sound_get_scene_bank_active(), 1);
+
+    /* Run the full scene script/timing until the teardown hold begins. */
+    int play_frames = 0;
+    while (play_frames < 4000 && g_scene_phase == SCENE_PLAY) {
+        game_update(1);
+        play_frames++;
+    }
+    check_i32("cartoon reached teardown hold",
+              g_scene_phase, SCENE_TEARDOWN_HOLD);
+    check_i32("teardown hold timer = 50 original ticks",
+              g_scene_timer, orig_ticks_to_60hz(50));
+    check_i32("teardown play frames positive", play_frames > 1000, 1);
+
+    /* The 50-tick teardown wait is interruptible by a key (0xa7e:0x945). */
+    game_key('x');
+    check_i32("teardown key clears hold timer", g_scene_timer, 0);
+    game_update(1);
+    check_i32("teardown entered sound wait",
+              g_scene_phase, SCENE_SOUND_WAIT);
+    check_i32("sound wait timer = 15 original ticks",
+              g_scene_timer, orig_ticks_to_60hz(15));
+    int sound_wait = 0;
+    while (sound_wait < 100 && g_scene_active) {
+        game_update(1);
+        sound_wait++;
+    }
+    check_i32("sound wait updates", sound_wait, orig_ticks_to_60hz(15));
+    check_i32("cartoon finished and scene freed", g_scene_active, 0);
+    check_i32("cartoon order advanced", g_cartoon_order_index, 1);
+    check_i32("next level started", g_game.level, 4);
+    check_i32("scene bank cleared after cartoon",
+              sound_get_scene_bank_active(), 0);
+    check_i32("no pending level clear after next level",
+              g_level_clear_pending, 0);
+    check_i32("next level board has cells", g_game.entity_count >= 1, 1);
+}
+
 int main(int argc, char **argv)
 {
     const char *exe = (argc > 1) ? argv[1] : NM_ORIGINAL_EXE;
@@ -820,6 +916,9 @@ int main(int argc, char **argv)
     }
     test_cutscene_setup_teardown_timing_audio();
     orig_vm_close(g_vm);
+    g_vm = NULL;
+    test_c_transition_integration();
+    test_c_level_clear_cartoon_cycle();
     if (g_failures) {
         fprintf(stderr, "%d/%d checks failed\n", g_failures, g_checks);
         return 1;

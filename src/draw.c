@@ -320,12 +320,17 @@ static void draw_game_modal(uint8_t white) {
     draw_center_164(base + 20, "Press SPACE BAR to continue", white);
 }
 
-static void game_draw_board_scene(int attract) {
+static void game_draw_board_scene(int attract, int entry_wipe_stage) {
     GameRenderState st;
     game_get_render_state(&st);
     const NmPcx *menu = nm_get_pcx(0x1779);
     if (menu) memcpy(g_pal, menu->palette, 768);
-    g_pal[0] = 0; g_pal[1] = 0; g_pal[2] = 121;
+    /* During the first board-entry wipe (0x1175a) the original still uses
+       the previous screen palette (entry 0 black); DAC entry 0 becomes dark
+       blue between the cyan edge-in wipe and the dark-blue centre-out wipe. */
+    if (entry_wipe_stage != 1) {
+        g_pal[0] = 0; g_pal[1] = 0; g_pal[2] = 121;
+    }
     gfx_clear(0);
     uint8_t white = 3, magenta = 2;
 
@@ -447,7 +452,7 @@ static void attract_draw_wipe_hall(void) {
     attract_board_palette();
     int f = st.attract_wipe_frame;
     if (f == 0) {
-        game_draw_board_scene(1);
+        game_draw_board_scene(1, 0);
         gfx_fill_rect(0, 192, 10, 194, 1);
         gfx_fill_rect(0, 195, 10, 198, 1);
         gfx_fill_rect(310, 195, 319, 198, 1);
@@ -543,11 +548,11 @@ static void attract_draw_wipe_board(void) {
         gfx_clear(0);
         break;
     case 7:
-        game_draw_board_scene(1);
+        game_draw_board_scene(1, 0);
         gfx_fill_rect(0, 0, 319, 15, 0);
         break;
     default:
-        game_draw_board_scene(1);
+        game_draw_board_scene(1, 0);
         gfx_fill_rect(0, 0, 319, 5, 0);
         break;
     }
@@ -582,6 +587,6 @@ void game_draw(void) {
             break;
         }
     }
-    game_draw_board_scene(st.attract_active ? 1 : 0);
+    game_draw_board_scene(st.attract_active ? 1 : 0, st.entry_wipe_stage);
     if (gfx_transition_active()) gfx_transition_apply();
 }
