@@ -518,3 +518,13 @@ the original key table directly from `re/work/NM_UNP.EXE` and compares all
 and held-direction repeat behavior, plus the original midpoint calibration
 threshold formulas for X/Y low/high bounds.
 
+Fixed an SDL input routing defect: `SDL_TEXTINPUT` was previously forwarded to
+`ui_text_input` only in name entry, so typed characters never reached the
+Set Password editor or the Options password prompt in the real SDL app.  Text
+input is now routed for name entry, password editor and password prompt
+(`src/main.c`).  `nm_ui_tests` also exercises the password editor/prompt
+flows (case-insensitive match, rejection modal input blocking, hint-cancel
+restore, empty-password clear) and the Set Content range dialog (out-of-range
+error, lower/upper acceptance, per-dialog cancel and whole-screen Escape
+restore).
+

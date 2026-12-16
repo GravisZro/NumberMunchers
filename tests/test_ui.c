@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <unistd.h>
 
 #include "../src/ui.c"
 
@@ -189,10 +190,117 @@ static void test_calibration_thresholds(void)
     g_state = ST_MENU;
 }
 
+static void test_password_flow(void)
+{
+    char oldcwd[512];
+    if (!getcwd(oldcwd, sizeof(oldcwd))) oldcwd[0] = 0;
+    if (chdir("/tmp/opencode") != 0) { /* fallback: still exercise logic */ }
+
+    snprintf(t_case, sizeof(t_case), "password_flow");
+    cfg_set_defaults();
+    ui_init();
+    ui_enter_option_password();
+    check_i32("password editor state", g_state, ST_OPT_PASSWORD);
+    ui_text_input("Secret1");
+    ui_key(K_ENTER);
+    check_i32("password hint substage", g_pw_editing_hint, 1);
+    ui_text_input("my hint");
+    ui_key(K_ENTER);
+    check_i32("password editor returns options", g_state, ST_OPTIONS);
+    check_i32("options selection returns item4", g_opt_sel, 4);
+    char pw[16], hint[64];
+    cfg_get_string(0x153, pw, 10);
+    cfg_get_string(0x53, hint, 50);
+    check_i32("saved password", strcmp(pw, "Secret1") == 0, 1);
+    check_i32("saved hint", strcmp(hint, "my hint") == 0, 1);
+
+    /* Main-menu Options password gate: case-insensitive success. */
+    ui_enter_menu();
+    g_menu_sel = 4;
+    ui_key(K_ENTER);
+    check_i32("options opens password prompt", g_state, ST_OPT_PASSWORD_PROMPT);
+    ui_text_input("sEcReT1");
+    ui_key(K_ENTER);
+    check_i32("password accepted enters options", g_state, ST_OPTIONS);
+
+    /* Wrong password shows rejection modal and blocks text until dismissed. */
+    ui_enter_option_password_prompt();
+    ui_text_input("wrong");
+    ui_key(K_ENTER);
+    check_i32("wrong password rejected", g_pw_rejected, 1);
+    check_i32("wrong password stays in prompt", g_state, ST_OPT_PASSWORD_PROMPT);
+    ui_text_input("ignored");
+    check_i32("rejected prompt ignores text", g_pw_attempt[0], 0);
+    ui_key(K_SPACE);
+    check_i32("dismiss rejection modal", g_pw_rejected, 0);
+
+    /* Esc on hint restores old strings (and returns to Options item4). */
+    ui_enter_option_password();
+    ui_text_input("X");
+    ui_key(K_ENTER);
+    ui_text_input("changed");
+    ui_key(K_ESC);
+    check_i32("hint cancel returns options", g_state, ST_OPTIONS);
+    cfg_get_string(0x153, pw, 10);
+    cfg_get_string(0x53, hint, 50);
+    check_i32("hint cancel restores password", strcmp(pw, "Secret1") == 0, 1);
+    check_i32("hint cancel restores hint", strcmp(hint, "my hint") == 0, 1);
+
+    /* Clearing password clears both fields. */
+    ui_enter_option_password();
+    for (int i = 0; i < 10; i++) ui_key(K_BACKSPACE);
+    ui_key(K_ENTER);
+    check_i32("empty password returns options", g_state, ST_OPTIONS);
+    check_i32("empty password clears cfg password",
+              cfg_get_byte(0x153) == 0, 1);
+    check_i32("empty password clears cfg hint",
+              cfg_get_byte(0x53) == 0, 1);
+
+    /* Content numeric dialog: bounds error, accept and Escape cancel. */
+    cfg_set_defaults();
+    ui_enter_option_content();
+    int old_lo = cfg_get_word(0x34);
+    int old_hi = cfg_get_word(0x3e);
+    check_i32("content starts row0 col0", g_content_row == 0 && g_content_col == 0, 1);
+    ui_key(K_RIGHT);
+    ui_key(K_SPACE);
+    check_i32("content range dialog open", g_content_dialog, 1);
+    ui_key('9');
+    ui_key('9');
+    ui_key('9');
+    ui_key(K_ENTER);
+    check_i32("range out-of-bounds error", g_content_error, 1);
+    while (g_content_input[0]) ui_key(K_BACKSPACE);
+    ui_key('3');
+    ui_key(K_ENTER);
+    check_i32("range lower accepted", cfg_get_word(0x34), 3);
+    check_i32("range upper substage", g_content_substage, 1);
+    ui_key('8');
+    ui_key(K_ENTER);
+    check_i32("range dialog closed", g_content_dialog, 0);
+    check_i32("range upper accepted", cfg_get_word(0x3e), 8);
+    ui_key(K_SPACE);
+    ui_key('1');
+    ui_key(K_ENTER);
+    ui_key('2');
+    ui_key(K_ESC);
+    check_i32("range cancel restores lower", cfg_get_word(0x34), 3);
+    check_i32("range cancel restores upper", cfg_get_word(0x3e), 8);
+    ui_key(K_ESC);
+    check_i32("content escape reverts working copy", g_state, ST_OPTIONS);
+    check_i32("content backup restored original lower",
+              cfg_get_word(0x34), old_lo);
+    check_i32("content backup restored original upper",
+              cfg_get_word(0x3e), old_hi);
+
+    if (oldcwd[0]) { if (chdir(oldcwd) != 0) { /* ignore */ } }
+}
+
 int main(void)
 {
     test_joystick_mapping();
     test_calibration_thresholds();
+    test_password_flow();
     if (g_failures) {
         fprintf(stderr, "%d/%d checks failed\n", g_failures, g_checks);
         return 1;

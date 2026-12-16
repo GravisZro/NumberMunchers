@@ -283,7 +283,10 @@ int main(int argc, char **argv) {
                 }
                 int key = map_key(ev.key.keysym.sym);
                 if (key) ui_key(key);
-            } else if (ev.type == SDL_TEXTINPUT && g_state == ST_NAME_ENTRY) {
+            } else if (ev.type == SDL_TEXTINPUT &&
+                       (g_state == ST_NAME_ENTRY ||
+                        g_state == ST_OPT_PASSWORD ||
+                        g_state == ST_OPT_PASSWORD_PROMPT)) {
                 ui_text_input(ev.text.text);
             }
         }
