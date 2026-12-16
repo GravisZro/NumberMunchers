@@ -834,30 +834,33 @@ static void draw_content_range_dialog(void) {
 
 static void draw_content_maxmult_dialog(void) {
     gfx_clear(0);
-    draw_text_box(0x48, 0, 3, 0, 3, "Modify Other: Multiples ");
+    draw_text_box(0x48, 0, 3, 0, 3, "Modify Other: Multiples");
     int r = 0;
     int lo = cfg_get_word(0x34 + r * 2);
     int hi = cfg_get_word(0x3e + r * 2);
     int maxm = cfg_get_word(0x48);
     char buf[96];
     snprintf(buf, sizeof(buf), "Current target range: %d - %d", lo, hi);
-    gfx_draw_text(5, 29, buf, ui_fg(), 8);
-    snprintf(buf, sizeof(buf), "Current max. multiplier: %d", maxm);
     gfx_draw_text(5, 41, buf, ui_fg(), 8);
+    snprintf(buf, sizeof(buf), "Current max. multiplier: %d", maxm);
+    gfx_draw_text(5, 57, buf, ui_fg(), 8);
     if (g_content_substage == 0) {
-        gfx_draw_text(5, 57, "Enter the max. multiplier:", ui_fg(), 8);
-        gfx_draw_text(5, 69, "(Allowable range: 3 - 50)", ui_fg(), 8);
-        gfx_rect(5, 83, 70, 98, ui_fg());
-        gfx_draw_text(10, 87, g_content_input, ui_fg(), 8);
+        gfx_draw_text(5, 89, "Enter the max. multiplier:", ui_fg(), 8);
+        gfx_draw_text(5, 105, "(Allowable range: 3 - 50)", ui_fg(), 8);
+        gfx_fill_rect(220, 81, 280, 100, 0);
+        gfx_rect(220, 81, 280, 100, ui_fg());
+        gfx_draw_text(225, 86, g_content_input, ui_fg(), 8);
+        gfx_fill_rect(225 + (int)strlen(g_content_input) * 8, 86,
+                      232 + (int)strlen(g_content_input) * 8, 93, ui_fg());
         if (g_content_error)
-            gfx_draw_text(5, 109, "The value entered must be in this range.",
-                          ui_fg(), 8);
+            gfx_draw_text(5, 121,
+                "The value entered must be in this range.", ui_fg(), 8);
         draw_text_box(0x04, 172, 3, 0, 3,
             "Type number, then press Enter.\nEscape: Set Content\n");
     } else {
         snprintf(buf, sizeof(buf), "New max. multiplier: %d",
                  cfg_get_word(0x48));
-        gfx_draw_text(5, 59, buf, ui_fg(), 8);
+        gfx_draw_text(5, 57, buf, ui_fg(), 8);
         draw_text_box(0x04, 172, 3, 0, 3,
             "Press Enter to accept.\nEscape: Cancel change\n");
     }
@@ -893,44 +896,33 @@ static void draw_content_ops_dialog(void) {
 static void draw_content_help_dialog(void) {
     gfx_clear(0);
     draw_text_box(0x48, 0, 3, 0, 3, "Set Content Help");
-    const char *page = g_content_substage == 0 ?
+    const char *page =
         "Use:  The games marked \"yes\" are       \n"
         "currently available to use.  If more   \n"
         "than one game is available, the player \n"
-        "is given a choice of games to play.    \n\n"
+        "is given a choice of games to play.    \n"
+        "\n"
         "Range:  Changing these values can limit\n"
         "or expand the variety of numbers the   \n"
-        "player will see.                       \n"
-        :
+        "player will see.                       \n";
+    if (g_content_substage != 0)
+        page =
         "Sequence:  When sequence is \"in order,\"\n"
         "the key value displayed at the top of  \n"
         "the game screen will increment by one  \n"
         "for each new game screen.  When set to \n"
-        "\"random,\" a new key value is randomly \n"
-        "selected within the target range.      \n\n"
+        "\"random,\" a new key value is randomly  \n"
+        "selected within the target range.      \n"
+        "\n"
         "Other:  In Multiples, this column shows\n"
         "which multiples of the key value are   \n"
         "used.  In Equality and Inequality, this\n"
         "column indicates which operations      \n"
         "( \x02 \x04 \x06 \x08 ) will be used.              \n";
-    const char *p = page;
-    int y = 35;
-    while (*p) {
-        const char *e = strchr(p, '\n');
-        int n = e ? (int)(e - p) : (int)strlen(p);
-        char line[64];
-        if (n > 63) n = 63;
-        memcpy(line, p, (size_t)n);
-        line[n] = 0;
-        gfx_draw_text(25, y, line, ui_fg(), 8);
-        y += 10;
-        if (!e) break;
-        p = e + 1;
-    }
-    draw_text_box(0x04, 172, 3, 0, 3,
-        g_content_substage == 0 ?
-        "Press Space Bar to continue.\nEscape: Set Content\n" :
-        "Press Space Bar to continue.\nEscape: Set Content\n");
+    /* 0x150e1: flags 0, top 28 help page box then 0xa7e:0x906 prompt. */
+    draw_text_box(0x00, 28, 3, 0, 3, page);
+    draw_text_box(0x46, 0x0fff, 3, 0, 3,
+        "\nPress Space Bar to continue.\n");
 }
 
 static void draw_option_content(void) {
