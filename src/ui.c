@@ -93,7 +93,7 @@ static int g_name_msg_kind = 1;
 
 #define ERASE_SELECT_Y0 73
 #define ERASE_SELECT_STEP 11
-#define ERASE_ENTRY_Y0 42
+#define ERASE_ENTRY_Y0 38
 #define ERASE_ENTRY_STEP 11
 
 static const char *main_menu_items[5] = {
@@ -632,18 +632,31 @@ static void draw_hall_mode(int mode, int attract) {
             int hi = (!attract && mode == g_hof_highlight_mode &&
                       i == g_hof_highlight);
             uint8_t tc = hi ? 3 : 0;
-            if (hi) gfx_fill_rect(52, y - 1, 267, y + 8, 0);
             char rank[8];
             snprintf(rank, sizeof(rank), "%d", i + 1);
-            int rw = (int)strlen(rank) * 8;
-            gfx_draw_text(57 - rw, y, rank, tc, 8);
-            gfx_draw_text(57, y, ". ", tc, 8);
-            gfx_draw_text(73, y, list[i].name, tc, 8);
+            int rw = gfx_text_width(rank, 5);
             char score[32];
             if (list[i].score >= 1000000u) strcpy(score, "Perfect");
             else snprintf(score, sizeof(score), "%u", list[i].score);
-            int sw = (int)strlen(score) * 8;
-            gfx_draw_text(319 - 57 - sw, y, score, tc, 8);
+            int sw = gfx_text_width(score, 5);
+            if (hi) {
+                /* Highlight path uses opaque text (style 0, fg=white,
+                   bg=black), so each drawn string gets an 8px-high black
+                   cell background; the gaps between separately positioned
+                   strings stay untouched. */
+                gfx_fill_rect(57 - rw, y, 57 - 1, y + 7, 0);
+                gfx_fill_rect(57, y, 57 + gfx_text_width(". ", 5) - 1,
+                              y + 7, 0);
+                int nw = gfx_text_width(list[i].name, 5);
+                gfx_fill_rect(66, y, 66 + nw - 1, y + 7, 0);
+                gfx_fill_rect(262 - sw, y, 262 - 1, y + 7, 0);
+            }
+            gfx_draw_text(57 - rw, y, rank, tc, 5);
+            gfx_draw_text(57, y, ". ", tc, 5);
+            /* Original outtext cursor advances through ". " so names start at
+               x=66 for every rank once proportional widths are accounted for. */
+            gfx_draw_text(66, y, list[i].name, tc, 5);
+            gfx_draw_text(262 - sw, y, score, tc, 5);
         }
     }
     /* 0x12478: arg == 7 (caller waits with 0xa7e:0xba9 on ESC/Enter/Space)
@@ -1087,21 +1100,23 @@ static void draw_option_erase_mode(void) {
     snprintf(title, sizeof(title), "Erase Hall of Fame:%s", nm_mode_names[g_erase_mode]);
     draw_text_box(0x48, 0, 3, 0, 3, title);
     if (g_erase_entry_count == 0) {
-        draw_text_box(0x140, 70, 3, 0, 3,
-            "There are currently no entries in the\nHall of Fame.");
+        draw_text_box(0x80, 0, 3, 0, 3,
+            "\nThere are currently no entries in the\nHall of Fame.\n");
+        draw_text_box(0x46, 0x0fff, 3, 0, 3,
+            "\nPress Space Bar to continue.\n");
         return;
     }
     for (int i = 0; i < g_erase_entry_count; i++) {
         int y = ERASE_ENTRY_Y0 + i * ERASE_ENTRY_STEP;
         char item[64];
         snprintf(item, sizeof(item), " %s ", g_erase_entries[i].name);
-        draw_list_item(50, y, item, i + 1, 1,
+        draw_list_item(40, y, item, i + 1, 1,
                        (g_erase_entry_sel == i));
     }
     draw_text_box(0x04, 172, 3, 0, 3,
         "Use arrows to move, Space Bar to delete.\n"
         "Press Enter to accept changes.\n"
-        "Escape: Cancel changes\n");
+        "Escape: Cancel changes");
 }
 
 static void draw_option_password(void) {

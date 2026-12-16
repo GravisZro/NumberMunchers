@@ -703,3 +703,27 @@ password-prompt mismatch: the normal prompt footer was drawn after the
 rejection modal, leaving its border/text visible; it now draws before the
 modal so the modal overlays it exactly like `0xecc4`/`0xaf6a`.
 
+Expanded UI parity coverage to Hall of Fame display, erase-mode Hall screens,
+and text-only Information pages (now 57 original-vs-C pixel-oracle checks):
+
+* Hall of Fame display (`0x12478`): entries are drawn in the proportional
+  MECC5X8 font, not 8x8: rank is right-aligned to x=57, `". "` starts at x=57
+  and advances the cursor, names therefore start at x=66 for every rank, and
+  scores are right-aligned to x=262 (with `Perfect` at >=1,000,000).  Verified
+  empty lists, 10-entry lists, highlight, and attract/Muncher-Menu footers.
+  Original text style handling was also recovered from `0x1d79:e3`/`0x1dd1a`:
+  style bit 0x20 is transparent text; style 0 is opaque and fills each glyph
+  cell with the current background color.  The highlight path uses opaque
+  white-on-black text, so its black background covers only each drawn string's
+  cell rectangle (rank, `. `, name, score), not the gaps between them.
+* Erase-mode Hall screens (`0x0a2f1`): non-empty items start at (40,38) with
+  the generic widget's `" 1. Name "` prefix layout at 11px steps; the footer
+  has three lines ending at `Escape: Cancel changes` with no trailing newline
+  (y=167/176/185).  Empty lists draw the centered 4-line
+  `"\nThere are currently no entries in the\nHall of Fame.\n"` box followed
+  by the centered `"\nPress Space Bar to continue.\n"` footer.
+* Information pages (`0x1223a`): added a test resource-provider hook for
+  `0x15d2:0x2f9` built from the embedded 11-page DATA table plus no-op
+  release/sprite hooks for skipping non-target pages.  Text-only pages 0, 2,
+  3, 4, 5, 8, 9 and 10 match original rendering byte-for-byte.
+

@@ -45,6 +45,7 @@ typedef struct {
     int curx, cury;
     int fg, bg, bgi;
     int font; /* 8 or 5 */
+    int transparent; /* original style bit 0x20: transparent text */
     int clear_count;
 } RefCtx;
 
@@ -121,6 +122,10 @@ static void hook_settextcolor(OrigVm *vm, void *u, uint32_t a)
 static void hook_setstyle(OrigVm *vm, void *u, uint32_t a)
 {
     (void)u; (void)a;
+    int style = orig_vm_stack16(vm, 2);
+    /* 0x1dd1a tests style bit 0x20: set means transparent background,
+       clear means opaque background using the current bg colour. */
+    g_ref.transparent = (style & 0x20) != 0;
     orig_vm_set_ax_dx(vm, 0, 0);
 }
 static void hook_setcolor(OrigVm *vm, void *u, uint32_t a)
@@ -128,6 +133,21 @@ static void hook_setcolor(OrigVm *vm, void *u, uint32_t a)
     (void)u; (void)a;
     g_ref.bgi = orig_vm_stack16(vm, 2) & 0xff;
     orig_vm_set_ax_dx(vm, 0, 0);
+}
+static void ref_draw_text_with_bg(int x, int y, const char *buf,
+                                  uint8_t fg, int font)
+{
+    int cx = x, cy = y;
+    for (const unsigned char *p = (const unsigned char *)buf; *p; p++) {
+        if (*p == '\n') { cy += 8; cx = x; continue; }
+        if (*p == '\r') continue;
+        int w = (font == 5) ? nm_font5_width[*p] : 8;
+        if (!g_ref.transparent)
+            gfx_fill_rect(cx, cy, cx + w - 1, cy + 7,
+                          (uint8_t)g_ref.bg);
+        gfx_draw_char(cx, cy, *p, fg, font);
+        cx += w;
+    }
 }
 static void hook_drawtext(OrigVm *vm, void *u, uint32_t a)
 {
@@ -147,8 +167,8 @@ static void hook_drawtext(OrigVm *vm, void *u, uint32_t a)
         fprintf(stderr, "TEXT x=%d y=%d fg=%d font=%d [%s]\n",
                 g_ref.curx, g_ref.cury, g_ref.fg, g_ref.font, buf);
     int penx = g_ref.curx;
-    gfx_draw_text(penx, g_ref.cury, buf, (uint8_t)g_ref.fg,
-                  g_ref.font == 5 ? 5 : 8);
+    ref_draw_text_with_bg(penx, g_ref.cury, buf, (uint8_t)g_ref.fg,
+                          g_ref.font == 5 ? 5 : 8);
     /* Original outtext advances the graphics cursor past the text. */
     if (g_ref.font == 5) {
         for (int i = 0; i < n; i++) {
@@ -241,6 +261,34 @@ static void hook_joy_button(OrigVm *vm, void *u, uint32_t a)
     int b = orig_vm_stack16(vm, 2);
     int v = (b >= 0 && b < 4) ? t_joy_buttons[b] : 0;
     orig_vm_set_ax_dx(vm, (uint16_t)(v ? 0x10 : 0), 0);
+}
+static void hook_hof_load(OrigVm *vm, void *u, uint32_t a)
+{
+    (void)u; (void)a;
+    int mode = (int16_t)orig_vm_stack16(vm, 2);
+    if (mode < 0 || mode >= 6) mode = 0;
+    orig_vm_ds_write(vm, 0x5cbe, g_cfg + 0x160 + mode * 0x132, 0x132);
+    orig_vm_set_ax_dx(vm, 0, 0);
+}
+static void hook_help_resource(OrigVm *vm, void *u, uint32_t a)
+{
+    (void)u; (void)a;
+    static const int hdr_size = 6;
+    static const int page_size = 0x2c0;
+    uint8_t buf[6 + 11 * 0x2c0];
+    memset(buf, 0, sizeof(buf));
+    buf[0] = 2; buf[1] = 0;
+    buf[2] = hdr_size & 0xff; buf[3] = hdr_size >> 8;
+    int off6 = hdr_size + 6 * page_size;
+    buf[4] = (uint8_t)(off6 & 0xff);
+    buf[5] = (uint8_t)(off6 >> 8);
+    for (int p = 0; p < 11; p++) {
+        uint8_t *dst = buf + hdr_size + p * page_size;
+        memcpy(dst, nm_help_pages[p], 17 * 40);
+        memcpy(dst + 680, nm_help_meta[p], 24);
+    }
+    orig_vm_write(vm, 0x80000, buf, sizeof(buf));
+    orig_vm_set_ax_dx(vm, 0x0000, 0x8000);
 }
 static int g_capture_requested;
 static int g_captured;
@@ -389,8 +437,8 @@ static void hook_font_draw(OrigVm *vm, void *u, uint32_t a)
                 c1, c2, g_ref.font, buf);
     /* 0x1f3d:0x4e gets [bp+6] = y+fontheight (draws top at y) and
        [bp+8] = x. */
-    gfx_draw_text(c2, c1 - 8, buf, (uint8_t)g_ref.fg,
-                  g_ref.font == 5 ? 5 : 8);
+    ref_draw_text_with_bg(c2, c1 - 8, buf, (uint8_t)g_ref.fg,
+                          g_ref.font == 5 ? 5 : 8);
     orig_vm_set_ax_dx(vm, 0, 0);
 }
 
@@ -469,6 +517,12 @@ static OrigVm *open_render_vm(void)
     orig_vm_add_hook(vm, 0x13a6a, 0x13a6a, hook_noop, NULL);
     orig_vm_add_hook(vm, 0x1f41e, 0x1f41e, hook_font_draw, NULL);
     orig_vm_add_hook(vm, 0x13d6e, 0x13d6e, hook_cursor, NULL);
+    orig_vm_add_hook(vm, 0x0a2d7, 0x0a2d7, hook_hof_load, NULL);
+    orig_vm_add_hook(vm, 0x16019, 0x16019, hook_help_resource, NULL);
+    orig_vm_add_hook(vm, 0x1638f, 0x1638f, hook_noop, NULL);
+    orig_vm_add_hook(vm, 0x120d2, 0x120d2, hook_noop, NULL);
+    orig_vm_add_hook(vm, 0x15d7a, 0x15d7a, hook_noop, NULL);
+    orig_vm_add_hook(vm, 0x0a2c0, 0x0a2c0, hook_noop, NULL);
     orig_vm_add_hook(vm, 0x13244, 0x13244, hook_joy_present, NULL);
     orig_vm_add_hook(vm, 0x131f2, 0x131f2, hook_joy_axis, NULL);
     orig_vm_add_hook(vm, 0x131cb, 0x131cb, hook_joy_button, NULL);
@@ -498,6 +552,7 @@ static OrigVm *open_render_vm(void)
         0x12e80, 0xb416, 0xb060, 0xb389, 0x12f6f, 0x10d2b, 0x10d20,
         0x12b1f, 0x1220d, 0x166cf, 0x167fb, 0x16c2d, 0xb125, 0xb2e4,
         0xbe9a, 0x13a6a, 0x13d6e, 0x3870, 0xa7eb, 0x1f41e,
+        0x0a2d7, 0x16019, 0x1638f, 0x120d2, 0x15d7a, 0x0a2c0,
         0x13244, 0x131f2, 0x131cb
     };
     for (size_t i = 0; i < sizeof(hooked) / sizeof(hooked[0]); i++)
@@ -505,6 +560,7 @@ static OrigVm *open_render_vm(void)
     memset(&g_ref, 0, sizeof(g_ref));
     g_ref.font = 8;
     g_ref.fg = 3; g_ref.bgi = 3;
+    g_ref.transparent = 1;
     return vm;
 }
 
@@ -1310,6 +1366,166 @@ static void test_password_rejected_oracle(void)
     compare_screen("password rejected modal");
 }
 
+static void fill_hof_entries(HofEntry *e)
+{
+    static const char *names[10] = {
+        "A", "BB", "CCC", "DDDD", "EEEEE",
+        "FFFFFF", "GGGGGGG", "HHHHHHHH", "IIIIIIIII", "JJJJJJJJJJ"
+    };
+    static const uint32_t scores[10] = {
+        50, 100, 500, 1000, 5000, 9999, 123456, 999999, 1000000, 1000001
+    };
+    memset(e, 0, sizeof(HofEntry) * 10);
+    for (int i = 0; i < 10; i++) {
+        strncpy(e[i].name, names[i], 25);
+        e[i].score = scores[i];
+    }
+}
+
+static void test_hall_oracle(void)
+{
+    for (int v = 0; v < 5; v++) {
+        int mode = (v == 0) ? 2 : 0;
+        int count = (v == 0) ? 0 : 10;
+        int wait_space = (v == 4) ? 0 : 7;
+        int hi = (v == 3) ? 8 : -1;
+        g_case = "ui_hall_oracle";
+        HofEntry entries[10];
+        fill_hof_entries(entries);
+        cfg_set_defaults();
+        hof_save_mode(mode, entries, count);
+
+        OrigVm *vm = open_render_vm();
+        orig_vm_ds_write16(vm, 0x6042, (uint16_t)mode);
+        if (hi >= 0) {
+            orig_vm_ds_write(vm, 0x5970, entries[hi].name,
+                             strlen(entries[hi].name) + 1);
+            orig_vm_ds_write16(vm, 0x5864,
+                               (uint16_t)(entries[hi].score & 0xffff));
+            orig_vm_ds_write16(vm, 0x5866,
+                               (uint16_t)(entries[hi].score >> 16));
+        } else {
+            orig_vm_ds_write8(vm, 0x5970, 0);
+            orig_vm_ds_write16(vm, 0x5864, 0);
+            orig_vm_ds_write16(vm, 0x5866, 0);
+        }
+        init_ui_palette();
+        gfx_clear(0);
+        g_capture_requested = 1;
+        g_captured = 0;
+        uint16_t args[1] = { (uint16_t)wait_space };
+        if (orig_vm_call(vm, 0x1218u, 0x02f8u, args, 1, NULL, NULL) != 0) {
+            g_failures++;
+            fprintf(stderr, "FAIL [%s] VM hall failed\n", g_case);
+        }
+        if (g_capture_requested && !g_captured) {
+            memcpy(g_cap_fb, g_fb, sizeof(g_fb));
+            memcpy(g_cap_pal, g_pal, sizeof(g_pal));
+            g_captured = 1;
+        }
+        g_capture_requested = 0;
+        if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture\n", g_case); }
+        memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
+        memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
+        orig_vm_close(vm);
+
+        cfg_set_defaults();
+        hof_save_mode(mode, entries, count);
+        ui_init();
+        ui_enter_hall(mode, wait_space);
+        g_hof_highlight = hi;
+        g_hof_highlight_mode = (hi >= 0) ? mode : -1;
+        init_ui_palette();
+        gfx_clear(0);
+        draw_hall();
+        compare_screen(v == 0 ? "empty Hall of Fame" :
+                       v == 3 ? "Hall of Fame highlighted entry" :
+                       v == 4 ? "Hall of Fame attract footer" :
+                                "Hall of Fame entries");
+        cfg_set_defaults();
+    }
+}
+
+static void test_erase_mode_oracle(void)
+{
+    for (int v = 0; v < 2; v++) {
+        int mode = (v == 0) ? 2 : 4;
+        int count = (v == 0) ? 0 : 4;
+        g_case = "ui_erase_mode_oracle";
+        HofEntry entries[10];
+        fill_hof_entries(entries);
+        cfg_set_defaults();
+        for (int i = 0; i < 6; i++) cfg_set_byte(0x28 + i, 1);
+        hof_save_mode(mode, entries, count);
+
+        OrigVm *vm = open_render_vm();
+        init_ui_palette();
+        gfx_clear(0);
+        g_capture_requested = 1;
+        g_captured = 0;
+        uint16_t args[1] = { (uint16_t)mode };
+        if (orig_vm_call(vm, 0x0a20u, 0x00f1u, args, 1, NULL, NULL) != 0) {
+            g_failures++;
+            fprintf(stderr, "FAIL [%s] VM erase mode failed\n", g_case);
+        }
+        g_capture_requested = 0;
+        if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture\n", g_case); }
+        memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
+        memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
+        orig_vm_close(vm);
+
+        cfg_set_defaults();
+        for (int i = 0; i < 6; i++) cfg_set_byte(0x28 + i, 1);
+        hof_save_mode(mode, entries, count);
+        ui_init();
+        ui_enter_option_erase();
+        ui_enter_option_erase_mode(mode);
+        init_ui_palette();
+        gfx_clear(0);
+        draw_option_erase_mode();
+        compare_screen(v == 0 ? "erase Hall mode empty" :
+                                "erase Hall mode entries");
+        cfg_set_defaults();
+    }
+}
+
+static void test_info_oracle(void)
+{
+    static const int pages[] = { 0, 2, 3, 4, 5, 8, 9, 10 };
+    for (size_t pi = 0; pi < sizeof(pages) / sizeof(pages[0]); pi++) {
+        int page = pages[pi];
+        g_case = "ui_info_oracle";
+        OrigVm *vm = open_render_vm();
+        init_ui_palette();
+        gfx_clear(0);
+        g_capture_requested = 1;
+        g_captured = 0;
+        int group = page >= 6 ? 1 : 0;
+        g_waitkey_skip_first = page >= 6 ? page - 6 : page;
+        uint16_t args[1] = { (uint16_t)group };
+        if (orig_vm_call(vm, 0x1218u, 0x00bau, args, 1, NULL, NULL) != 0) {
+            g_failures++;
+            fprintf(stderr, "FAIL [%s] VM info page %d failed\n", g_case, page);
+        }
+        g_waitkey_skip_first = 0;
+        g_capture_requested = 0;
+        if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture page %d\n", g_case, page); }
+        memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
+        memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
+        orig_vm_close(vm);
+
+        cfg_set_defaults();
+        ui_init();
+        ui_enter_info(page, 1, ST_MENU);
+        init_ui_palette();
+        gfx_clear(0);
+        draw_info();
+        char label[64];
+        snprintf(label, sizeof(label), "information page %d", page);
+        compare_screen(label);
+    }
+}
+
 int main(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -1334,6 +1550,9 @@ int main(int argc, char **argv)
     test_password_editor_oracle();
     test_name_entry_oracle();
     test_calibration_oracle();
+    test_hall_oracle();
+    test_erase_mode_oracle();
+    test_info_oracle();
     if (g_failures) {
         fprintf(stderr, "%d/%d checks failed\n", g_failures, g_checks);
         return 1;
