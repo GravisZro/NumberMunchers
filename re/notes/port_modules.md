@@ -688,3 +688,8 @@ the present/step-0 center prompt, executing original `0x1305d` with joystick
 I/O hooks (`0x13244`/`0x131f2`/`0x131cb`) and capturing at the original modal
 wait. Both screens match the reconstructed `draw_option_calibrate` layout.
 
+Expanded calibration oracle coverage to all six present-stick prompts
+(center/left/right/up/down/ready) plus the attach prompt by scripting the
+original modal wait sequence (`0x13d1..` loop), total 35 UI pixel-oracle
+screens.
+

@@ -1193,34 +1193,39 @@ static void test_name_entry_oracle(void)
 static void test_calibration_oracle(void)
 {
     for (int present = 0; present <= 1; present++) {
-        g_case = present ? "ui_calibrate_present_oracle" :
-                           "ui_calibrate_attach_oracle";
-        OrigVm *vm = open_render_vm();
-        g_orig_joy_present = present;
-        g_orig_joy_x = 512; g_orig_joy_y = 512;
-        init_ui_palette();
-        gfx_clear(0);
-        g_capture_requested = 1;
-        g_captured = 0;
-        if (orig_vm_call(vm, 0x1305u, 0x000du, NULL, 0, NULL, NULL) != 0) {
-            g_failures++;
-            fprintf(stderr, "FAIL [%s] VM calibration failed\n", g_case);
-        }
-        g_capture_requested = 0;
-        if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture\n", g_case); }
-        memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
-        memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
-        orig_vm_close(vm);
+        for (int step = 0; step < (present ? 6 : 1); step++) {
+            g_case = present ? "ui_calibrate_present_oracle" :
+                               "ui_calibrate_attach_oracle";
+            OrigVm *vm = open_render_vm();
+            g_orig_joy_present = present;
+            g_orig_joy_x = 512; g_orig_joy_y = 512;
+            init_ui_palette();
+            gfx_clear(0);
+            g_capture_requested = 1;
+            g_captured = 0;
+            g_waitkey_skip_first = present ? step : 0;
+            if (orig_vm_call(vm, 0x1305u, 0x000du, NULL, 0, NULL, NULL) != 0) {
+                g_failures++;
+                fprintf(stderr, "FAIL [%s] VM calibration failed\n", g_case);
+            }
+            g_waitkey_skip_first = 0;
+            g_capture_requested = 0;
+            if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture\n", g_case); }
+            memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
+            memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
+            orig_vm_close(vm);
 
-        cfg_set_defaults();
-        t_joy_present = present;
-        ui_init();
-        ui_enter_option_calibrate();
-        init_ui_palette();
-        gfx_clear(0);
-        draw_option_calibrate();
-        compare_screen(present ? "calibration step 0" :
-                                 "calibration attach prompt");
+            cfg_set_defaults();
+            t_joy_present = present;
+            ui_init();
+            ui_enter_option_calibrate();
+            g_cal_step = present ? step : -1;
+            init_ui_palette();
+            gfx_clear(0);
+            draw_option_calibrate();
+            compare_screen(present ? "calibration prompt" :
+                                     "calibration attach prompt");
+        }
     }
 }
 
