@@ -758,3 +758,16 @@ select-then-activate behavior: clicking the non-selected choice only moves the
 selection, while clicking the already-selected Yes/No confirms it; previously
 a single click on either choice always confirmed immediately.
 
+Extended UI parity coverage and fixed another generic-widget mouse path:
+
+* Per-entry Erase Hall of Fame mouse input now follows the original
+  select-then-activate semantics: clicking a different entry moves the
+  selection, while clicking the selected entry converts to Enter and
+  accepts/saves the working list.  Added a 10-entry erase-list oracle screen
+  and white-box mouse coverage.
+* Added password-editor hint-state pixel oracle (scripted Enter from the
+  password field into the prefilled hint editor) and a typed-name Hall of Fame
+  entry oracle (`Bob` with the underline cursor at the advanced position).
+* UI pixel-oracle coverage is now 69 original-vs-C screens; UI white-box tests
+  are 571 checks.
+

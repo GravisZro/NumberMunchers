@@ -2131,7 +2131,11 @@ void ui_mouse_click(int x, int y) {
             for (int i = 0; i < g_erase_entry_count; i++) {
                 int yy = ERASE_ENTRY_Y0 + i * ERASE_ENTRY_STEP;
                 if (y >= yy - 2 && y <= yy + 9 && x >= 46 && x <= 300) {
-                    g_erase_entry_sel = i;
+                    /* Generic 0xd430 widget mouse path: a different row only
+                       moves selection; the selected row converts to Enter
+                       (accept/save changes in the erase-mode screen). */
+                    if (g_erase_entry_sel == i) ui_key(K_ENTER);
+                    else g_erase_entry_sel = i;
                     return;
                 }
             }

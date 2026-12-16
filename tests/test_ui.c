@@ -466,6 +466,27 @@ static void test_erase_hof_flow(void)
     check_i32("saved remaining entry Bob",
               strcmp(list[0].name, "Bob") == 0, 1);
 
+    /* Mouse in per-entry erase screen uses generic select-then-activate:
+       clicking the other entry selects it; clicking selected accepts/saves. */
+    cfg_set_defaults();
+    hof_clear_all();
+    hof_insert_mode(0, "Alice", 100);
+    hof_insert_mode(0, "Bob", 200);
+    ui_enter_option_erase();
+    ui_key(K_ENTER); /* open mode 0 erase screen, selection 0 */
+    ui_mouse_click(80, ERASE_ENTRY_Y0 + ERASE_ENTRY_STEP);
+    check_i32("erase mouse selects second entry", g_erase_entry_sel, 1);
+    check_i32("erase mouse first click stays in screen",
+              g_state, ST_OPT_ERASE_MODE);
+    ui_mouse_click(80, ERASE_ENTRY_Y0 + ERASE_ENTRY_STEP);
+    check_i32("erase mouse second click accepts and returns",
+              g_state, ST_OPT_ERASE);
+    hof_load_mode(0, list, &count);
+    check_i32("erase mouse accept preserves entries", count, 2);
+    /* Restore the single-entry state expected by the remaining flow checks. */
+    hof_clear_all();
+    hof_insert_mode(0, "Bob", 200);
+
     /* Empty mode list shows message and returns after any key. */
     g_opt_sub_sel = 1;
     ui_key(K_ENTER);

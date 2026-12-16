@@ -1304,6 +1304,80 @@ static void test_password_editor_oracle(void)
     compare_screen("password editor");
 }
 
+static void test_password_editor_hint_oracle(void)
+{
+    g_case = "ui_password_editor_hint_oracle";
+    OrigVm *vm = open_render_vm();
+    cfg_set_defaults();
+    cfg_set_string(0x153, "secret", 10);
+    cfg_set_string(0x53, "My hint", 50);
+    orig_sync_cfg_current(vm);
+    orig_vm_ds_write(vm, 0xe2b, g_cfg + 0x53, 50);
+    init_ui_palette();
+    gfx_clear(0);
+    g_capture_requested = 1;
+    g_captured = 0;
+    g_cursor_script = "\r";
+    g_cursor_script_pos = 0;
+    if (orig_vm_call(vm, 0x0ea2u, 0x0001u, NULL, 0, NULL, NULL) != 0) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] VM password hint editor failed\n", g_case);
+    }
+    g_cursor_script = NULL;
+    g_cursor_script_pos = 0;
+    g_capture_requested = 0;
+    if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture\n", g_case); }
+    memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
+    memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
+    orig_vm_close(vm);
+
+    cfg_set_defaults();
+    cfg_set_string(0x153, "secret", 10);
+    cfg_set_string(0x53, "My hint", 50);
+    ui_init();
+    ui_enter_option_password();
+    g_pw_editing_hint = 1;
+    init_ui_palette();
+    gfx_clear(0);
+    draw_option_password();
+    compare_screen("password hint editor");
+}
+
+static void test_name_entry_typed_oracle(void)
+{
+    g_case = "ui_name_entry_typed_oracle";
+    OrigVm *vm = open_render_vm();
+    init_ui_palette();
+    gfx_clear(0);
+    g_capture_requested = 1;
+    g_captured = 0;
+    g_cursor_script = "Bob";
+    g_cursor_script_pos = 0;
+    uint16_t args[3] = { 1, 0x0000, 0x6000 };
+    if (orig_vm_call(vm, 0x0c5bu, 0x0323u, args, 3, NULL, NULL) != 0) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] VM typed name entry failed\n", g_case);
+    }
+    g_cursor_script = NULL;
+    g_cursor_script_pos = 0;
+    g_capture_requested = 0;
+    if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture\n", g_case); }
+    memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
+    memcpy(g_ref_pal, g_cap_pal, sizeof(g_ref_pal));
+    orig_vm_close(vm);
+
+    cfg_set_defaults();
+    ui_init();
+    g_game.selected_mode = 0;
+    g_name_msg_kind = 1;
+    strcpy(g_name_input, "Bob");
+    g_name_len = 3;
+    init_ui_palette();
+    gfx_clear(0);
+    draw_name_entry();
+    compare_screen("Hall of Fame name entry with typed name");
+}
+
 static void test_name_entry_oracle(void)
 {
     for (int kind = 1; kind <= 3; kind++) {
@@ -1496,9 +1570,9 @@ static void test_hall_oracle(void)
 
 static void test_erase_mode_oracle(void)
 {
-    for (int v = 0; v < 2; v++) {
-        int mode = (v == 0) ? 2 : 4;
-        int count = (v == 0) ? 0 : 4;
+    for (int v = 0; v < 3; v++) {
+        int mode = (v == 0) ? 2 : (v == 1) ? 4 : 0;
+        int count = (v == 0) ? 0 : (v == 1) ? 4 : 10;
         g_case = "ui_erase_mode_oracle";
         HofEntry entries[10];
         fill_hof_entries(entries);
@@ -1511,11 +1585,18 @@ static void test_erase_mode_oracle(void)
         gfx_clear(0);
         g_capture_requested = 1;
         g_captured = 0;
+        static const char down_script[] = { (char)0xd0, (char)0xd0, 0 };
+        if (v == 2) {
+            g_key_script = down_script;
+            g_key_script_pos = 0;
+        }
         uint16_t args[1] = { (uint16_t)mode };
         if (orig_vm_call(vm, 0x0a20u, 0x00f1u, args, 1, NULL, NULL) != 0) {
             g_failures++;
             fprintf(stderr, "FAIL [%s] VM erase mode failed\n", g_case);
         }
+        g_key_script = NULL;
+        g_key_script_pos = 0;
         g_capture_requested = 0;
         if (!g_captured) { g_failures++; fprintf(stderr, "FAIL [%s] no capture\n", g_case); }
         memcpy(g_ref_fb, g_cap_fb, sizeof(g_ref_fb));
@@ -1528,11 +1609,13 @@ static void test_erase_mode_oracle(void)
         ui_init();
         ui_enter_option_erase();
         ui_enter_option_erase_mode(mode);
+        if (v == 2) g_erase_entry_sel = 2;
         init_ui_palette();
         gfx_clear(0);
         draw_option_erase_mode();
         compare_screen(v == 0 ? "erase Hall mode empty" :
-                                "erase Hall mode entries");
+                       v == 1 ? "erase Hall mode entries" :
+                                "erase Hall mode 10 entries selected 2");
         cfg_set_defaults();
     }
 }
@@ -1744,7 +1827,9 @@ int main(int argc, char **argv)
     test_password_prompt_oracle();
     test_password_rejected_oracle();
     test_password_editor_oracle();
+    test_password_editor_hint_oracle();
     test_name_entry_oracle();
+    test_name_entry_typed_oracle();
     test_calibration_oracle();
     test_hall_oracle();
     test_erase_mode_oracle();
