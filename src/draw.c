@@ -439,125 +439,6 @@ static void game_draw_board_scene(int attract, int entry_wipe_stage) {
 
 /* ---------- attract/demo presentation (Wipes, Hall, logo) ---------- */
 
-static void attract_board_palette(void) {
-    const NmPcx *menu = nm_get_pcx(0x1779);
-    if (menu) memcpy(g_pal, menu->palette, 768);
-    g_pal[0] = 0; g_pal[1] = 0; g_pal[2] = 121;
-}
-
-/* Clean board-to-Hall Wipe frames recovered in the attract audit. */
-static void attract_draw_wipe_hall(void) {
-    GameRenderState st;
-    game_get_render_state(&st);
-    attract_board_palette();
-    int f = st.attract_wipe_frame;
-    if (f == 0) {
-        game_draw_board_scene(1, 0);
-        gfx_fill_rect(0, 192, 10, 194, 1);
-        gfx_fill_rect(0, 195, 10, 198, 1);
-        gfx_fill_rect(310, 195, 319, 198, 1);
-        gfx_fill_rect(0, 199, 319, 199, 1);
-    } else if (f <= 2) {
-        gfx_clear(1);
-    } else if (f == 3) {
-        gfx_clear(1);
-        gfx_fill_rect(160, 61, 170, 63, 0);
-        gfx_fill_rect(150, 64, 170, 73, 0);
-        gfx_fill_rect(150, 74, 180, 77, 0);
-        gfx_fill_rect(140, 78, 180, 87, 0);
-        gfx_fill_rect(140, 88, 190, 88, 0);
-        gfx_fill_rect(0, 89, 319, 199, 0);
-    } else if (f <= 5) {
-        gfx_clear(0);
-    } else {
-        ui_draw_attract_hall(g_game.mode);
-        /* Torn Hall scan: old navy/black bands over the drawer. */
-        gfx_fill_rect(0, 0, 319, 60, 0);
-        gfx_fill_rect(0, 61, 319, 73, 0);
-        gfx_fill_rect(135, 80, 181, 86, 3);
-        gfx_fill_rect(80, 120, 237, 126, 3);
-        gfx_fill_rect(80, 129, 234, 135, 3);
-        gfx_fill_rect(102, 185, 319, 188, 3);
-        gfx_fill_rect(128, 189, 319, 189, 3);
-        gfx_fill_rect(145, 190, 319, 190, 3);
-        gfx_fill_rect(152, 191, 319, 191, 3);
-    }
-}
-
-/* Hall-to-splash/logo Wipe: six measured intervals. */
-static void attract_draw_wipe_splash(void) {
-    GameRenderState st;
-    game_get_render_state(&st);
-    attract_board_palette();
-    int f = st.attract_wipe_frame;
-    switch (f) {
-    case 0:
-        ui_draw_attract_hall(g_game.mode);
-        /* late cyan staircase over the Hall */
-        for (int i = 0; i < 12; i++)
-            gfx_fill_rect(0, 150 + i * 4, 319 - i * 20, 153 + i * 4, 1);
-        gfx_fill_rect(0, 198, 319, 199, 1);
-        break;
-    case 1:
-        gfx_clear(1);
-        break;
-    case 2:
-        gfx_clear(1);
-        gfx_fill_rect(140, 90, 179, 109, 0);
-        break;
-    case 3:
-        gfx_clear(1);
-        gfx_fill_rect(100, 60, 219, 139, 0);
-        break;
-    case 4:
-        gfx_clear(0);
-        break;
-    default:
-        gfx_clear(0);
-        /* pale bottom 16 rows (white in VGA palette) */
-        gfx_fill_rect(0, 184, 319, 199, 3);
-        break;
-    }
-}
-
-/* Splash/logo-to-next-board Wipe: nine measured intervals. */
-static void attract_draw_wipe_board(void) {
-    GameRenderState st;
-    game_get_render_state(&st);
-    attract_board_palette();
-    int f = st.attract_wipe_frame;
-    switch (f) {
-    case 0:
-        ui_draw_attract_splash();
-        for (int i = 0; i < 10; i++)
-            gfx_fill_rect(0, 160 + i * 4, 319 - i * 24, 163 + i * 4, 1);
-        break;
-    case 1:
-    case 2:
-        gfx_clear(1);
-        break;
-    case 3:
-        gfx_clear(1);
-        gfx_fill_rect(140, 78, 179, 88, 0);
-        gfx_fill_rect(120, 89, 199, 109, 0);
-        gfx_fill_rect(100, 110, 219, 199, 0);
-        break;
-    case 4:
-    case 5:
-    case 6:
-        gfx_clear(0);
-        break;
-    case 7:
-        game_draw_board_scene(1, 0);
-        gfx_fill_rect(0, 0, 319, 15, 0);
-        break;
-    default:
-        game_draw_board_scene(1, 0);
-        gfx_fill_rect(0, 0, 319, 5, 0);
-        break;
-    }
-}
-
 void game_draw(void) {
     GameRenderState st;
     game_get_render_state(&st);
@@ -568,20 +449,18 @@ void game_draw(void) {
     }
     if (st.attract_active) {
         switch (st.attract_phase) {
-        case ATTRACT_WIPE_HALL:
-            attract_draw_wipe_hall();
+        case ATTRACT_WIPE_HALL_CYAN:
+        case ATTRACT_WIPE_HALL_BLACK:
+        case ATTRACT_WIPE_SPLASH:
+            /* The original solid PCX Effects Wipe operates directly on the
+               VGA framebuffer snapshot: only the wipe bands are presented. */
+            gfx_transition_apply();
             return;
         case ATTRACT_HALL:
             ui_draw_attract_hall(g_game.mode);
             return;
-        case ATTRACT_WIPE_SPLASH:
-            attract_draw_wipe_splash();
-            return;
         case ATTRACT_SPLASH:
             ui_draw_attract_splash();
-            return;
-        case ATTRACT_WIPE_BOARD:
-            attract_draw_wipe_board();
             return;
         default:
             break;

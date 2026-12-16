@@ -897,6 +897,162 @@ static void test_c_level_clear_cartoon_cycle(void)
     check_i32("no pending level clear after next level",
               g_level_clear_pending, 0);
     check_i32("next level board has cells", g_game.entity_count >= 1, 1);
+    check_i32("next level starts board-entry wipe", g_game_entry_wipe, 1);
+    int wipe_frames = 0;
+    while (g_game_entry_wipe && wipe_frames < 80) {
+        game_update(1);
+        game_draw();
+        wipe_frames++;
+    }
+    check_i32("next level board-entry wipe completes", g_game_entry_wipe, 0);
+    check_i32("next level board-entry wipe frames", wipe_frames, 33);
+}
+
+/* Verify the complete attract/demo screen-action cycle (action 2 board ->
+   terminal hold15 -> action 3 cyan/black wipes -> Hall 450 ticks -> action 1
+   black wipe -> title 450 ticks -> action 2 board-entry wipes) including the
+   150-tick demo modal hold. */
+static void test_c_attract_full_cycle(void)
+{
+    g_case = "c_attract_full_cycle";
+    cfg_set_defaults();
+    ui_init();
+    g_speed_detected = 1;
+    g_speed_x = 12;
+    g_speed_y = 10;
+    nm_seed_rng(0x2468u);
+    g_state = ST_MENU;
+    ui_enter_menu();
+    game_start_demo();
+    check_i32("demo starts active", game_attract_active(), 1);
+    check_i32("demo starts in board phase", game_attract_phase(), ATTRACT_BOARD);
+    check_i32("demo board starts entry wipe", g_game_entry_wipe, 1);
+    check_i32("demo entry wipe transition active", gfx_transition_active(), 1);
+
+    int frames = 0;
+    while (g_game_entry_wipe && frames < 80) {
+        game_update(1);
+        game_draw();
+        frames++;
+    }
+    check_i32("demo entry wipe completed", g_game_entry_wipe, 0);
+    check_i32("demo entry wipe inactive", gfx_transition_active(), 0);
+    check_i32("demo entry wipe frame count", frames, 33);
+
+    /* Board-complete path calls 0x88b2 directly: 15-tick hold, no modal. */
+    memset(g_game.cell_value, 0, sizeof(g_game.cell_value));
+    board_clear_check_a183();
+    check_i32("demo board complete phase", game_attract_phase(), ATTRACT_BOARD_HOLD);
+    check_i32("demo board hold timer 15 ticks", game_attract_timer(),
+              orig_ticks_to_60hz(15));
+    int hold = 0;
+    while (game_attract_phase() == ATTRACT_BOARD_HOLD && hold < 100) {
+        game_update(1);
+        game_draw();
+        hold++;
+    }
+    check_i32("demo 15-tick hold frames", hold, orig_ticks_to_60hz(15));
+    check_i32("demo entered cyan hall wipe",
+              game_attract_phase(), ATTRACT_WIPE_HALL_CYAN);
+    check_i32("cyan hall wipe active", gfx_transition_active(), 1);
+    check_i32("cyan hall wipe frame0 corner", g_fb[0], 11);
+    check_i32("cyan hall wipe frame0 centre old", g_fb[100 * SCREEN_W + 160] != 11, 1);
+
+    int wipe_out = 0;
+    while (game_attract_phase() == ATTRACT_WIPE_HALL_CYAN && wipe_out < 100) {
+        game_update(1);
+        game_draw();
+        wipe_out++;
+    }
+    check_i32("cyan hall wipe frames", wipe_out, 16);
+    check_i32("demo entered black hall wipe",
+              game_attract_phase(), ATTRACT_WIPE_HALL_BLACK);
+    check_i32("black hall wipe active", gfx_transition_active(), 1);
+    check_i32("black hall wipe frame0 centre revealed",
+              g_fb[100 * SCREEN_W + 160], 0);
+    check_i32("black hall wipe frame0 corner cyan", g_fb[0], 11);
+    wipe_out = 0;
+    while (game_attract_phase() == ATTRACT_WIPE_HALL_BLACK && wipe_out < 100) {
+        game_update(1);
+        game_draw();
+        wipe_out++;
+    }
+    check_i32("black hall wipe frames", wipe_out, 16);
+    check_i32("demo entered hall phase", game_attract_phase(), ATTRACT_HALL);
+    check_i32("hall timer 450 ticks", game_attract_timer(),
+              orig_ticks_to_60hz(450));
+    const NmPcx *hall = nm_get_pcx(0x1773);
+    check_i32("hall palette applied", hall && memcmp(g_pal, hall->palette, 768) == 0, 1);
+
+    int wait = 0;
+    while (game_attract_phase() == ATTRACT_HALL && wait < 1200) {
+        game_update(1);
+        game_draw();
+        wait++;
+    }
+    check_i32("hall 450-tick hold frames", wait, orig_ticks_to_60hz(450));
+    check_i32("demo entered splash wipe",
+              game_attract_phase(), ATTRACT_WIPE_SPLASH);
+    check_i32("splash wipe active", gfx_transition_active(), 1);
+    check_i32("splash wipe frame0 centre black",
+              g_fb[100 * SCREEN_W + 160], 0);
+    check_i32("splash wipe frame0 corner old hall", g_fb[0] != 0, 1);
+    wipe_out = 0;
+    while (game_attract_phase() == ATTRACT_WIPE_SPLASH && wipe_out < 100) {
+        game_update(1);
+        game_draw();
+        wipe_out++;
+    }
+    check_i32("splash wipe frames", wipe_out, 16);
+    check_i32("demo entered splash phase", game_attract_phase(), ATTRACT_SPLASH);
+    check_i32("splash timer 450 ticks", game_attract_timer(),
+              orig_ticks_to_60hz(450));
+    const NmPcx *title = nm_get_pcx(0x1775);
+    check_i32("title palette applied", title && memcmp(g_pal, title->palette, 768) == 0, 1);
+    wait = 0;
+    while (game_attract_phase() == ATTRACT_SPLASH && wait < 1200) {
+        game_update(1);
+        game_draw();
+        wait++;
+    }
+    check_i32("splash 450-tick hold frames", wait, orig_ticks_to_60hz(450));
+    check_i32("demo next board board phase",
+              game_attract_phase(), ATTRACT_BOARD);
+    check_i32("demo next board entry wipe active", g_game_entry_wipe, 1);
+    check_i32("demo next board cyan frame0 corner", g_fb[0], 11);
+    frames = 0;
+    while (g_game_entry_wipe && frames < 80) {
+        game_update(1);
+        game_draw();
+        frames++;
+    }
+    check_i32("demo next board entry wipe frames", frames, 33);
+    check_i32("demo next board active", game_attract_active(), 1);
+
+    /* Wrong/eaten modal path holds the modal 150 original ticks, then runs
+       the same 15-tick action-3 hold before the wipes. */
+    g_case = "c_attract_feedback_hold";
+    game_set_eaten_modal(1, 0);
+    game_update(1);
+    check_i32("demo modal enters feedback", game_attract_phase(), ATTRACT_FEEDBACK);
+    check_i32("demo feedback timer 150 ticks", game_attract_timer(),
+              orig_ticks_to_60hz(150));
+    int feedback = 0;
+    while (game_attract_phase() == ATTRACT_FEEDBACK && feedback < 500) {
+        game_update(1);
+        game_draw();
+        feedback++;
+    }
+    check_i32("demo feedback hold frames", feedback, orig_ticks_to_60hz(150));
+    check_i32("demo modal cleared", game_msg_modal_active(), 0);
+    check_i32("demo feedback -> board hold",
+              game_attract_phase(), ATTRACT_BOARD_HOLD);
+    check_i32("demo post-feedback hold 15 ticks", game_attract_timer(),
+              orig_ticks_to_60hz(15));
+    game_attract_stop();
+    gfx_transition_cancel();
+    g_game_entry_wipe = 0;
+    g_game_entry_wipe_fresh = 0;
 }
 
 int main(int argc, char **argv)
@@ -919,6 +1075,7 @@ int main(int argc, char **argv)
     g_vm = NULL;
     test_c_transition_integration();
     test_c_level_clear_cartoon_cycle();
+    test_c_attract_full_cycle();
     if (g_failures) {
         fprintf(stderr, "%d/%d checks failed\n", g_failures, g_checks);
         return 1;

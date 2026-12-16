@@ -88,6 +88,19 @@ static void check_u32(const char *what, uint32_t got, uint32_t want)
     }
 }
 
+static void flow_cancel_entry_wipe(void)
+{
+    /* The original VM harness patches 0x115b:0x1aa (0x1175a) to the direct
+       cell-flag setup, skipping all board-entry PCX wipes (game_start and
+       every next_level). */
+    if (g_game_entry_wipe) {
+        gfx_transition_cancel();
+        g_game_entry_wipe = 0;
+        g_game_entry_wipe_fresh = 0;
+        g_pal[0] = 0; g_pal[1] = 0; g_pal[2] = 121;
+    }
+}
+
 static void check_i32(const char *what, int got, int want)
 {
     g_checks++;
@@ -1094,14 +1107,7 @@ static void run_playthrough(int mode, uint32_t seed, int target_level,
     nm_seed_rng(seed);
     setup_original_vm(mode, seed);
     game_start(mode);
-    /* The VM harness patches 0x115b:0x1aa (0x1175a) to the direct cell-flag
-       setup, so the original board-entry PCX wipes are skipped in this
-       gameplay state/pixel comparison; cancel the equivalent C overlay and
-       apply the palette entry-0 change that followed the first wipe. */
-    gfx_transition_cancel();
-    g_game_entry_wipe = 0;
-    g_game_entry_wipe_fresh = 0;
-    g_pal[0] = 0; g_pal[1] = 0; g_pal[2] = 121;
+    flow_cancel_entry_wipe();
 
     RefFb ref;
     uint32_t orig_ticks = ORIG_TICK_BASE;
@@ -1213,6 +1219,7 @@ static void run_playthrough(int mode, uint32_t seed, int target_level,
             wait_action6_start = orig_ticks;
         }
         game_update(1);
+        flow_cancel_entry_wipe();
         game_draw();
         ref_draw_board(&ref);
         if (compare_state(frame, 1)) break;
@@ -1287,11 +1294,7 @@ static void run_wrong_modal_flow(int mode, uint32_t seed)
     nm_seed_rng(seed);
     setup_original_vm(mode, seed);
     game_start(mode);
-    /* Original 0x1175a board-entry wipe is stubbed in the VM harness. */
-    gfx_transition_cancel();
-    g_game_entry_wipe = 0;
-    g_game_entry_wipe_fresh = 0;
-    g_pal[0] = 0; g_pal[1] = 0; g_pal[2] = 121;
+    flow_cancel_entry_wipe();
 
     RefFb ref;
     double tick_acc = 0.0;
@@ -1339,6 +1342,7 @@ static void run_wrong_modal_flow(int mode, uint32_t seed)
             break;
         }
         game_update(1);
+        flow_cancel_entry_wipe();
         if (mode == 2 && game_msg_modal_active() && !modal_active &&
             !factor_prepared) {
             int shown = -rds16_ds(0x59b4u);
@@ -1381,11 +1385,7 @@ static void run_eaten_modal_flow(void)
     nm_seed_rng(seed);
     setup_original_vm(0, seed);
     game_start(0);
-    /* Original 0x1175a board-entry wipe is stubbed in the VM harness. */
-    gfx_transition_cancel();
-    g_game_entry_wipe = 0;
-    g_game_entry_wipe_fresh = 0;
-    g_pal[0] = 0; g_pal[1] = 0; g_pal[2] = 121;
+    flow_cancel_entry_wipe();
 
     RefFb ref;
     double tick_acc = 0.0;
@@ -1440,6 +1440,7 @@ static void run_eaten_modal_flow(void)
             break;
         }
         game_update(1);
+        flow_cancel_entry_wipe();
         flow_render_compare(&ref, frame);
         if (g_failures) break;
         if (game_msg_modal_active() && modal_count == 0) {
@@ -1474,6 +1475,7 @@ static void run_demo_flow(void)
     nm_seed_rng(seed);
     setup_original_vm_action(0, seed, 2);
     game_start_demo();
+    flow_cancel_entry_wipe();
 
     RefFb ref;
     double tick_acc = 0.0;
@@ -1499,6 +1501,7 @@ static void run_demo_flow(void)
             break;
         }
         game_update(1);
+        flow_cancel_entry_wipe();
         flow_render_compare(&ref, frame);
         if (g_failures) break;
         if (game_msg_modal_active() ||

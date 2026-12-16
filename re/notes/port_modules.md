@@ -562,3 +562,54 @@ centered instead of drawn offscreen.  `nm_ui_tests` covers best-score/default
 insertion on Escape, normal qualifier insertion on Enter, and perfect-score
 message selection/empty-Enter default behavior.
 
+Closed the remaining catalogued parity gaps around transitions, Hall/UI
+layouts, calibration, content range editing, mouse selection, and joystick
+timing:
+
+* **Board-entry wipes on every level**: `next_level` (`0x9789`) now starts the
+  `0x1175a` two-phase cyan edge-in / dark-blue centre-out Wipe itself, so
+  normal level progression, cutscene teardown, demo start and demo restart all
+  perform the same blocking transition before gameplay resumes.  The
+  playthrough oracle harness still neutralizes the wipe because it stubs
+  `0x115b:0x1aa` to direct flag initialization.
+* **Attract/demo screen-action cycle**: replaced the hand-matched attract wipe
+  frames in `src/draw.c` with the real PCX Effects Wipe engine and the original
+  action sequence: demo terminal modal `0x10cc4` 150-tick hold (wrong/eaten
+  only), action-3 `0x1243e` 15-tick hold, cyan edge-in Wipe, black/index-0
+  centre-out Wipe, Hall 450-tick timer, action-1 black Wipe, title 450-tick
+  timer, then action-2 `0x89ad -> 0x9789` board-entry Wipe.  `test_cutscene.c`
+  now runs a full attract cycle frame-by-frame and checks the modal feedback
+  hold separately.
+* **Hall of Fame flow/layout**: menu and game-over Hall calls now use the
+  original arg-7 wait semantics (ESC/Enter/Space only); main-menu entry and
+  game-over Hall no longer start the action-3 wipes (only the demo Hall
+  transition does), and the footer switches between `"Press a key for Muncher
+  Menu"` and `" Press Space Bar to continue."` according to that arg.
+* **Name entry / Erase-ALL screens**: ported the exact `0xc8d3` name-entry
+  static text-box assembly (`\nCongratulations!\n` + selected header + six
+  blank lines + prompt), `0xc3` text-box geometry, and `(50,96)-(268,115)`
+  name field with text at `(55,101)`.  Erase-ALL now draws the exact
+  DS:0x221e padded warning string in a `0xc0` centred text box and Yes/No at
+  DS:0x22c4 coordinates `(105,121)` / `(155,121)`, and uses the generic
+  any-confirm-key Yes/No semantics.
+* **Options/calibration/content**: joystick option label now shows the action
+  (`OFF` when enabled, `ON` when disabled) as in `0xeef5`; calibration follows
+  the original six-step sequence (Center, left, right, up, down, ready),
+  auto-starts at Center when attached, shows the separate attach prompt only
+  while detached, and uses the original `0xc3` modal boxes/text.  Set Content
+  range dialogs now use `DS:0x2026` per-row allowable bounds (2-20, 3-99,
+  2-199, 1-50, 1-50), title `Modify Range:<mode name>`, original label/value
+  coordinates and delayed commit after both limits validate, including the
+  low>upper error path.
+* **Generic widget mouse behavior**: clicks on list items now follow the
+  original `0xd430` select-then-activate semantics (clicking a different row
+  moves selection without activating; clicking the already-selected row
+  activates), including Yes/No dialogs and Erase-ALL.
+* **Joystick state machine**: `ui_poll_joystick` now ports the complete
+  `0x133b0` button edge state, repeat timing (`0x17fc` delay, clock compare
+  against `delay/2`, pending/last-key deduplication) and lookup table
+  semantics, driven by the UI 29.1375 Hz tick accumulator.  `nm_ui_tests`
+  now also runs the original `0x133b0` body under Unicorn with port-I/O stubs
+  and compares 49 timed axis/button/edge steps including timer and pending-key
+  state byte-for-byte.
+

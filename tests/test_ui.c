@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include "../src/game.h"
+#include "orig_vm.h"
 #include "../src/ui.c"
 
 #ifndef NM_ORIGINAL_EXE
@@ -98,11 +99,6 @@ static void test_joystick_mapping(void)
         for (size_t yi = 0; yi < sizeof(axes) / sizeof(axes[0]); yi++) {
             for (int btns = 0; btns < 4; btns++) {
                 int ax = axes[xi], ay = axes[yi];
-                t_joy_present = 1;
-                t_joy_x = ax; t_joy_y = ay;
-                t_joy_buttons[0] = btns & 1;
-                t_joy_buttons[1] = (btns >> 1) & 1;
-                t_joy_buttons[2] = t_joy_buttons[3] = 0;
                 int mask = 0;
                 if (ay < 200) mask |= 0x01;
                 if (ay > 800) mask |= 0x04;
@@ -111,11 +107,9 @@ static void test_joystick_mapping(void)
                 if (btns & 2) mask |= 0x10;
                 if (btns & 1) mask |= 0x20;
                 int want = map_orig_key(table[mask]);
-                g_joy_hold_key = 0;
-                g_joy_hold_ticks = 0;
                 snprintf(t_case, sizeof(t_case), "map_x%d_y%d_b%d",
                          ax, ay, btns);
-                int got = ui_poll_joystick();
+                int got = joy_key_from_bits(mask);
                 check_i32("joystick key", got, want);
                 cases++;
             }
@@ -131,19 +125,62 @@ static void test_joystick_mapping(void)
     cfg_set_byte(0x52, 0x01);
     cfg_set_word(0x86, 0);
     check_i32("uncalibrated joystick", ui_poll_joystick(), 0);
-
-    /* Press-edge versus held direction repeat state. */
     cfg_set_word(0x86, 200);
-    t_joy_x = 512; t_joy_y = 0;
+
+    /* Original 0x133b0 button edge state machine: armed buttons return the
+       table key on press edge, suppress while held, and re-arm on release. */
+    ui_init();
+    g_state = ST_MENU;
+    cfg_set_byte(0x52, 0x01);
+    cfg_set_word(0x86, 200);
+    cfg_set_word(0x88, 800);
+    cfg_set_word(0x8c, 200);
+    cfg_set_word(0x8a, 800);
+    t_joy_x = 512; t_joy_y = 512;
+    t_joy_buttons[0] = 1; t_joy_buttons[1] = 0;
+    check_i32("button0 press returns Space", ui_poll_joystick(), K_SPACE);
+    check_i32("button0 held suppressed", ui_poll_joystick(), 0);
+    t_joy_buttons[0] = 0;
+    check_i32("button0 release consumes poll", ui_poll_joystick(), 0);
+    t_joy_buttons[0] = 1;
+    check_i32("button0 rearmed press", ui_poll_joystick(), K_SPACE);
+    t_joy_buttons[0] = 0;
+    ui_poll_joystick();
+    t_joy_buttons[1] = 1;
+    check_i32("button1 press returns Enter", ui_poll_joystick(), K_ENTER);
+    check_i32("button1 held suppressed", ui_poll_joystick(), 0);
+    t_joy_buttons[1] = 0;
+    ui_poll_joystick();
+
+    /* Direction repeat timing from 0x13483: pending key is staged when the
+       tick clock passes next-delay/2, then returned once last >= next. */
+    ui_init();
+    g_state = ST_MENU;
+    cfg_set_byte(0x52, 0x01);
+    cfg_set_word(0x86, 200);
+    cfg_set_word(0x88, 800);
+    cfg_set_word(0x8c, 200);
+    cfg_set_word(0x8a, 800);
+    t_joy_x = 512; t_joy_y = 0; /* up */
     t_joy_buttons[0] = t_joy_buttons[1] = 0;
-    t_joy_buttons[2] = t_joy_buttons[3] = 0;
-    g_joy_hold_key = 0; g_joy_hold_ticks = 0;
-    check_i32("held direction initial press", ui_poll_joystick(), K_UP);
-    check_i32("held direction suppressed", ui_poll_joystick(), 0);
-    int repeats = 0;
-    for (int i = 0; i < 40; i++)
-        if (ui_poll_joystick() == K_UP) repeats++;
-    check_i32("held direction repeats", repeats > 0, 1);
+    g_ui_orig_ticks = 10;
+    check_i32("initial direction staged", ui_poll_joystick(), 0);
+    g_ui_orig_ticks = 11;
+    check_i32("initial direction emitted", ui_poll_joystick(), K_UP);
+    g_ui_orig_ticks = 12;
+    check_i32("repeat below half threshold", ui_poll_joystick(), 0);
+    g_ui_orig_ticks = 14;
+    check_i32("repeat lookup at half+", ui_poll_joystick(), 0);
+    g_ui_orig_ticks = 15;
+    check_i32("repeat duplicate suppressed", ui_poll_joystick(), 0);
+    g_ui_orig_ticks = 16;
+    check_i32("repeat emitted at next tick", ui_poll_joystick(), K_UP);
+    t_joy_y = 512;
+    g_ui_orig_ticks = 20;
+    ui_poll_joystick();
+    g_ui_orig_ticks = 24;
+    ui_poll_joystick();
+    check_i32("centered direction returns none", ui_poll_joystick(), 0);
 }
 
 static void test_calibration_thresholds(void)
@@ -152,42 +189,56 @@ static void test_calibration_thresholds(void)
     t_joy_present = 1;
     ui_enter_option_calibrate();
     snprintf(t_case, sizeof(t_case), "calibration");
-    check_i32("cal step initial", g_cal_step, 0);
-    ui_update(0.0);
-    check_i32("cal step after attach", g_cal_step, 1);
+    check_i32("cal step starts at center when attached", g_cal_step, 0);
 
-    /* Original 0x13050: center captures raw axes 0/1. */
+    /* Original 0x13050 step 0: Center captures raw axes 0/1. */
     t_joy_x = 500; t_joy_y = 520;
     ui_key(K_SPACE);
     check_i32("center x", g_cal_center_x, 500);
     check_i32("center y", g_cal_center_y, 520);
-    check_i32("cal step after center", g_cal_step, 2);
+    check_i32("cal step after center", g_cal_step, 1);
 
     /* Left (axis 0 low): xlow = center - (center-ax)/2 */
     t_joy_x = 100; t_joy_y = 520;
     ui_key(K_SPACE);
     check_i32("xlow threshold", g_cal_x_low, 500 - ((500 - 100) >> 1));
-    check_i32("cal step left", g_cal_step, 3);
+    check_i32("cal step left", g_cal_step, 2);
 
     /* Right (axis 0 high): xhigh = center + (ax-center)/2 */
     t_joy_x = 900; t_joy_y = 520;
     ui_key(K_SPACE);
     check_i32("xhigh threshold", g_cal_x_high, 500 + ((900 - 500) >> 1));
-    check_i32("cal step right", g_cal_step, 4);
+    check_i32("cal step right", g_cal_step, 3);
 
     /* Up (axis 1 low): ylow = center - (center-ay)/2 */
     t_joy_x = 500; t_joy_y = 120;
     ui_key(K_SPACE);
     check_i32("ylow threshold", g_cal_y_low, 520 - ((520 - 120) >> 1));
-    check_i32("cal step up", g_cal_step, 5);
+    check_i32("cal step up", g_cal_step, 4);
 
     /* Down (axis 1 high): yhigh = center + (ay-center)/2 */
     t_joy_x = 500; t_joy_y = 920;
     ui_key(K_SPACE);
     check_i32("yhigh threshold", g_cal_y_high, 520 + ((920 - 520) >> 1));
-    check_i32("cal step down", g_cal_step, 6);
+    check_i32("cal step down", g_cal_step, 5);
 
-    /* Leave calibration before the final save step. */
+    /* Final ready prompt saves thresholds and returns to Options. */
+    ui_key(K_SPACE);
+    check_i32("calibration returns options", g_state, ST_OPTIONS);
+    check_i32("calibration saved ylow", cfg_get_word(0x86), 320);
+    check_i32("calibration saved yhigh", cfg_get_word(0x88), 720);
+    check_i32("calibration saved xhigh", cfg_get_word(0x8a), 700);
+    check_i32("calibration saved xlow", cfg_get_word(0x8c), 300);
+
+    /* Not-present starts at the attach prompt and waits for a key. */
+    t_joy_present = 0;
+    ui_enter_option_calibrate();
+    check_i32("not attached starts attach prompt", g_cal_step, -1);
+    ui_key(K_SPACE);
+    check_i32("still detached stays attach", g_cal_step, -1);
+    t_joy_present = 1;
+    ui_key(K_SPACE);
+    check_i32("attached key advances to center", g_cal_step, 0);
     g_state = ST_MENU;
 }
 
@@ -274,19 +325,48 @@ static void test_password_flow(void)
     while (g_content_input[0]) ui_key(K_BACKSPACE);
     ui_key('3');
     ui_key(K_ENTER);
-    check_i32("range lower accepted", cfg_get_word(0x34), 3);
+    check_i32("range lower accepted only after both inputs", cfg_get_word(0x34), old_lo);
     check_i32("range upper substage", g_content_substage, 1);
     ui_key('8');
     ui_key(K_ENTER);
     check_i32("range dialog closed", g_content_dialog, 0);
+    check_i32("range lower accepted", cfg_get_word(0x34), 3);
     check_i32("range upper accepted", cfg_get_word(0x3e), 8);
+    /* Lower/upper range validation uses DS:0x2026 allowed bounds and only
+       commits after both values are valid; low>upper shows an error and
+       returns to the lower input without changing cfg. */
     ui_key(K_SPACE);
     ui_key('1');
+    ui_key(K_ENTER); /* row0 allowed range 2..20 -> reject 1 */
+    check_i32("row0 low below allowable error", g_content_error, 1);
+    while (g_content_input[0]) ui_key(K_BACKSPACE);
+    ui_key('1');
+    ui_key('5');
     ui_key(K_ENTER);
+    check_i32("row0 valid low moves to high", g_content_substage, 1);
+    ui_key('1');
+    ui_key('0');
+    ui_key(K_ENTER);
+    check_i32("low>upper error", g_content_error, 2);
+    check_i32("low>upper restarts at low", g_content_substage, 0);
+    check_i32("low>upper leaves cfg untouched",
+              cfg_get_word(0x34) == 3 && cfg_get_word(0x3e) == 8, 1);
+    while (g_content_input[0]) ui_key(K_BACKSPACE);
     ui_key('2');
+    ui_key(K_ENTER);
+    ui_key('9');
+    ui_key(K_ENTER);
+    check_i32("valid pair commits lower", cfg_get_word(0x34), 2);
+    check_i32("valid pair commits upper", cfg_get_word(0x3e), 9);
+    ui_key(K_SPACE);
+    ui_key('4');
+    ui_key(K_ENTER);
+    ui_key('6');
     ui_key(K_ESC);
-    check_i32("range cancel restores lower", cfg_get_word(0x34), 3);
-    check_i32("range cancel restores upper", cfg_get_word(0x3e), 8);
+    check_i32("range cancel restores lower",
+              cfg_get_word(0x34), 2);
+    check_i32("range cancel restores upper",
+              cfg_get_word(0x3e), 9);
     ui_key(K_ESC);
     check_i32("content escape reverts working copy", g_state, ST_OPTIONS);
     check_i32("content backup restored original lower",
@@ -568,6 +648,228 @@ static void test_name_entry_flow(void)
     if (oldcwd[0]) { if (chdir(oldcwd) != 0) { /* ignore */ } }
 }
 
+static void test_hall_wait_and_erase_confirm(void)
+{
+    snprintf(t_case, sizeof(t_case), "hall_wait_erase_confirm");
+    cfg_set_defaults();
+    ui_init();
+    ui_enter_menu();
+    ui_enter_hof_select();
+    /* HOF selection invokes Hall with the original arg 7 wait_space mode. */
+    g_hof_sel = 0;
+    ui_key(K_ENTER);
+    check_i32("hof select opens Hall", g_state, ST_HALL);
+    check_i32("hall wait_space flag", g_hall_wait_space, 7);
+    check_i32("hall entry does not start wipe", gfx_transition_active(), 0);
+    ui_key('x');
+    check_i32("hall wait space ignores other key", g_state, ST_HALL);
+    ui_key(K_SPACE);
+    check_i32("hall wait space exits to menu", g_state, ST_MENU);
+    check_i32("hall wait returns menu", g_hall_return, ST_MENU);
+
+    /* Erase-ALL generic widget confirms on any non-selection key and
+       Up/Down do not change the selection. */
+    ui_enter_option_erase();
+    g_opt_sub_sel = 6;
+    ui_key(K_ENTER);
+    check_i32("erase all open", g_erase_target, 99);
+    ui_key(K_LEFT);
+    check_i32("erase all left selects yes", g_erase_all_yes, 1);
+    ui_key(K_UP);
+    check_i32("erase all up keeps yes", g_erase_all_yes, 1);
+    ui_key(K_DOWN);
+    check_i32("erase all down keeps yes", g_erase_all_yes, 1);
+    ui_key('x');
+    check_i32("erase all other key confirms yes", g_state, ST_OPTIONS);
+    check_i32("erase all reset after confirm", g_erase_target, -1);
+}
+
+static void test_mouse_widget_selection(void)
+{
+    snprintf(t_case, sizeof(t_case), "mouse_widget_selection");
+    cfg_set_defaults();
+    ui_init();
+    ui_enter_menu();
+    /* Clicking a different main-menu row selects it only (original generic
+       0xd430 list widget 0xfb path); clicking the selected row activates. */
+    ui_mouse_click(80, 91 + 2 * 11);
+    check_i32("mouse selects second menu row", g_menu_sel, 3);
+    check_i32("first click does not activate", g_state, ST_MENU);
+    ui_mouse_click(80, 91 + 2 * 11);
+    check_i32("second click on selected row opens info", g_state, ST_INFO);
+
+    ui_enter_menu();
+    g_menu_sel = 1;
+    ui_mouse_click(80, 91);
+    check_i32("click on already-selected row activates",
+              g_state, ST_MENU_PLAY_PROMPT);
+
+    /* Yes/No widget: clicking initial No activates; clicking Yes selects. */
+    g_prompt_return = 1;
+    ui_mouse_click(180, 108);
+    check_i32("click selected No confirms No", g_state, ST_MODE_SELECT);
+    ui_enter_menu();
+    g_state = ST_MENU_PLAY_PROMPT;
+    g_prompt_return = 1;
+    ui_mouse_click(130, 108);
+    check_i32("click Yes selects", g_prompt_return, 0);
+    check_i32("click Yes does not confirm", g_state, ST_MENU_PLAY_PROMPT);
+    ui_mouse_click(130, 108);
+    check_i32("click selected Yes confirms", g_state, ST_INFO);
+    ui_enter_menu();
+}
+
+static int map_orig_ret_key(uint8_t code)
+{
+    switch (code) {
+    case 0xc8: return K_UP;
+    case 0xcd: return K_RIGHT;
+    case 0xd0: return K_DOWN;
+    case 0xcb: return K_LEFT;
+    case 0x0d: return K_ENTER;
+    case 0x20: return K_SPACE;
+    default: return 0;
+    }
+}
+
+/* Oracle test for the original 0x133b0 joystick poller (segment 0x1305,
+   offset 0x360) executed under Unicorn.  Port I/O helpers 0x131cb/0x131f2
+   are replaced with stubs reading test values from scratch DGROUP, while the
+   clock 0x87c reads CS:3e3 as in the other VM oracle tests. */
+static void test_joystick_orig_oracle(void)
+{
+    OrigVm *vm = orig_vm_open(NM_ORIGINAL_EXE);
+    if (!vm) {
+        fprintf(stderr, "ui tests: cannot load original executable\n");
+        exit(2);
+    }
+    /* 0x131cb(button): AL = DS:[0x7000 + button] */
+    static const uint8_t btn_stub[] = {
+        0x55, 0x89, 0xe5,             /* push bp; mov bp,sp */
+        0x8b, 0x5e, 0x06,             /* mov bx,[bp+6] */
+        0x8a, 0x87, 0x00, 0x70,       /* mov al,[bx+0x7000] */
+        0x30, 0xe4,                   /* xor ah,ah */
+        0x5d, 0xcb                    /* pop bp; retf */
+    };
+    orig_vm_write(vm, 0x131cbu, btn_stub, sizeof(btn_stub));
+    /* 0x131f2(axis): AX = DS:[0x7002 + axis*2] */
+    static const uint8_t axis_stub[] = {
+        0x55, 0x89, 0xe5,
+        0x8b, 0x5e, 0x06,
+        0xd1, 0xe3,                   /* shl bx,1 */
+        0x8b, 0x87, 0x02, 0x70,
+        0x5d, 0xcb
+    };
+    orig_vm_write(vm, 0x131f2u, axis_stub, sizeof(axis_stub));
+
+    const int ylow = 200, yhigh = 800, xlow = 200, xhigh = 800;
+    orig_vm_ds_write8(vm, 0x5aaa, 3);      /* enabled + calibrated */
+    orig_vm_ds_write8(vm, 0x17fe, 1);      /* ready */
+    orig_vm_ds_write8(vm, 0x1800, 1);      /* repeat enabled flag */
+    orig_vm_ds_write8(vm, 0x183c, 1);      /* button0 armed */
+    orig_vm_ds_write8(vm, 0x183e, 0);
+    orig_vm_ds_write8(vm, 0x1840, 1);      /* button1 armed */
+    orig_vm_ds_write8(vm, 0x1842, 0);
+    orig_vm_ds_write16(vm, 0x17fc, 4);     /* repeat delay */
+    orig_vm_ds_write16(vm, 0x61e2, ylow);
+    orig_vm_ds_write16(vm, 0x61e4, yhigh);
+    orig_vm_ds_write16(vm, 0x61e6, xlow);
+    orig_vm_ds_write16(vm, 0x61e8, xhigh);
+    orig_vm_ds_write16(vm, 0x61d8, 0);
+    orig_vm_ds_write16(vm, 0x1802, 0);
+    orig_vm_ds_write8(vm, 0x183c, 1);
+    orig_vm_write16(vm, 0x61da, 0); orig_vm_write16(vm, 0x61dc, 0);
+    orig_vm_write16(vm, 0x61de, 0); orig_vm_write16(vm, 0x61e0, 0);
+
+    cfg_set_defaults();
+    ui_init();
+    g_state = ST_MENU;
+    cfg_set_byte(0x52, 0x01);
+    cfg_set_word(0x86, ylow);
+    cfg_set_word(0x88, yhigh);
+    cfg_set_word(0x8c, xlow);
+    cfg_set_word(0x8a, xhigh);
+    t_joy_present = 1;
+
+    snprintf(t_case, sizeof(t_case), "joystick_orig_oracle");
+    int checks = 0, fails = 0;
+    static const struct { int tick, ax, ay, b0, b1; } seq[] = {
+        { 0, 512, 512, 0, 0 },
+        { 1, 512, 0, 0, 0 }, { 2, 512, 0, 0, 0 }, { 3, 512, 0, 0, 0 },
+        { 4, 512, 0, 0, 0 }, { 5, 512, 0, 0, 0 }, { 6, 512, 0, 0, 0 },
+        { 7, 512, 0, 0, 0 }, { 8, 512, 0, 0, 0 }, { 10, 512, 0, 0, 0 },
+        { 12, 512, 0, 0, 0 }, { 14, 512, 0, 0, 0 }, { 16, 512, 0, 0, 0 },
+        { 18, 512, 0, 0, 0 }, { 20, 512, 0, 0, 0 }, { 22, 512, 0, 0, 0 },
+        { 23, 900, 512, 0, 0 }, { 24, 900, 512, 0, 0 }, { 25, 900, 512, 0, 0 },
+        { 26, 900, 512, 0, 0 }, { 27, 900, 512, 0, 0 }, { 28, 900, 512, 0, 0 },
+        { 29, 512, 900, 0, 0 }, { 30, 512, 900, 0, 0 }, { 31, 512, 900, 0, 0 },
+        { 32, 512, 900, 0, 0 }, { 33, 512, 900, 0, 0 }, { 34, 512, 900, 0, 0 },
+        { 35, 512, 512, 1, 0 }, { 36, 512, 512, 1, 0 }, { 37, 512, 512, 0, 0 },
+        { 38, 512, 512, 0, 0 }, { 39, 512, 512, 1, 0 }, { 40, 512, 512, 0, 0 },
+        { 41, 512, 512, 0, 1 }, { 42, 512, 512, 0, 1 }, { 43, 512, 512, 0, 0 },
+        { 44, 512, 512, 1, 1 }, { 45, 512, 512, 0, 0 },
+        { 46, 100, 100, 0, 0 }, { 47, 100, 100, 0, 0 },
+        { 48, 100, 100, 0, 0 }, { 49, 100, 100, 0, 0 },
+        { 50, 100, 100, 0, 0 }, { 51, 100, 100, 0, 0 },
+        { 52, 100, 100, 0, 0 }, { 53, 100, 100, 0, 0 },
+        { 54, 512, 512, 0, 0 }, { 55, 512, 512, 0, 0 }
+    };
+    for (size_t i = 0; i < sizeof(seq) / sizeof(seq[0]); i++) {
+        const int tick = seq[i].tick, ax = seq[i].ax, ay = seq[i].ay;
+        const int b0 = seq[i].b0, b1 = seq[i].b1;
+        orig_vm_ds_write8(vm, 0x7000, (uint8_t)b0);
+        orig_vm_ds_write8(vm, 0x7001, (uint8_t)b1);
+        orig_vm_ds_write16(vm, 0x7002, (uint16_t)ax);
+        orig_vm_ds_write16(vm, 0x7004, (uint16_t)ay);
+        /* 0x87c returns DX=[3e3] (high) : AX=[3e5] (low). */
+        orig_vm_write16(vm, 0x3e3, 0);
+        orig_vm_write16(vm, 0x3e5, (uint16_t)tick);
+        uint16_t oax = 0;
+        if (orig_vm_call(vm, 0x1305u, 0x360u, NULL, 0, &oax, NULL) != 0) {
+            fprintf(stderr, "ui tests: original joystick poll failed\n");
+            exit(2);
+        }
+        int want = map_orig_ret_key((uint8_t)oax);
+        t_joy_x = ax; t_joy_y = ay;
+        t_joy_buttons[0] = b0; t_joy_buttons[1] = b1;
+        g_ui_orig_ticks = (uint32_t)tick;
+        int got = ui_poll_joystick();
+        checks++;
+        if (got != want) {
+            fails++;
+            fprintf(stderr, "FAIL [joystick_orig_oracle] step %zu tick %d key got %x want %x\n",
+                    i, tick, got, want);
+        }
+        uint32_t o_last = (uint32_t)orig_vm_ds16(vm, 0x61da) |
+                          ((uint32_t)orig_vm_ds16(vm, 0x61dc) << 16);
+        uint32_t o_next = (uint32_t)orig_vm_ds16(vm, 0x61de) |
+                          ((uint32_t)orig_vm_ds16(vm, 0x61e0) << 16);
+        if (o_last != g_joy_last_time || o_next != g_joy_next_time ||
+            (int)orig_vm_ds8(vm, 0x183c) != g_joy_btn0_armed ||
+            (int)orig_vm_ds8(vm, 0x183e) != g_joy_btn0_hold ||
+            (int)orig_vm_ds8(vm, 0x1840) != g_joy_btn1_armed ||
+            (int)orig_vm_ds8(vm, 0x1842) != g_joy_btn1_hold ||
+            map_orig_ret_key(orig_vm_ds8(vm, 0x1802)) != g_joy_pending_key ||
+            map_orig_ret_key(orig_vm_ds8(vm, 0x61d8)) != g_joy_last_key) {
+            fails++;
+            fprintf(stderr, "FAIL [joystick_orig_oracle] state step %zu tick %d: "
+                    "last %u/%u next %u/%u btns %u%u%u%u/%d%d%d%d pending %x/%x lastk %x/%x\n",
+                    i, tick, o_last, g_joy_last_time, o_next, g_joy_next_time,
+                    orig_vm_ds8(vm,0x183c), orig_vm_ds8(vm,0x183e),
+                    orig_vm_ds8(vm,0x1840), orig_vm_ds8(vm,0x1842),
+                    g_joy_btn0_armed, g_joy_btn0_hold,
+                    g_joy_btn1_armed, g_joy_btn1_hold,
+                    map_orig_ret_key(orig_vm_ds8(vm,0x1802)), g_joy_pending_key,
+                    map_orig_ret_key(orig_vm_ds8(vm,0x61d8)), g_joy_last_key);
+        }
+        g_checks++;
+        if (fails) g_failures++;
+    }
+    orig_vm_close(vm);
+    if (fails) fprintf(stderr, "joystick oracle failed %d/%d\n", fails, checks);
+    else printf("joystick oracle: %d timed state steps matched original 0x133b0\n", checks);
+}
+
 int main(void)
 {
     test_joystick_mapping();
@@ -576,6 +878,9 @@ int main(void)
     test_erase_hof_flow();
     test_generic_yesno_prompts();
     test_name_entry_flow();
+    test_hall_wait_and_erase_confirm();
+    test_mouse_widget_selection();
+    test_joystick_orig_oracle();
     if (g_failures) {
         fprintf(stderr, "%d/%d checks failed\n", g_failures, g_checks);
         return 1;

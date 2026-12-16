@@ -823,6 +823,12 @@ void next_level(void) {
     g_game.munch_cell = -1;
     g_game.pending_dir = -1;
     start_level_jobs(start);
+    /* 0x9789 calls 0x115b:0x1aa (0x1175a) at the end of every next-level
+       setup, including the first board and demo restarts.  Run the two-phase
+       PCX Effects Wipe before gameplay becomes visible. */
+    g_game_entry_wipe = 1;
+    g_game_entry_wipe_fresh = 1;
+    gfx_transition_begin_solid(11, 2, 10);
 }
 
 void game_init_rng(void) {
@@ -918,12 +924,8 @@ void game_start(int mode) {
         scene_free(&g_scene);
         sound_set_scene_bank_active(0);
     }
-    /* 0x1175a: wipe to the cyan resource (17a3, index 11) from the edges
-       inward, set DAC entry 0 to dark blue, then wipe to the 17a5 index 0
-       resource from the centre outward before board setup finishes. */
-    g_game_entry_wipe = 1;
-    g_game_entry_wipe_fresh = 1;
-    gfx_transition_begin_solid(11, 2, 10);
+    /* 0x1175a board-entry wipe is started by next_level (0x9789), just as
+       in the original screen action 4 / next-level path. */
     game_attract_stop();
     memset(&g_game, 0, sizeof(g_game));
     g_game.selected_mode = mode;
@@ -1096,8 +1098,10 @@ void game_update(int ticks) {
                 next_level();
                 /* The service pass after the blocking wait sees the elapsed
                    tick delta and runs a full pDoJobs pass, processing the
-                   newly installed board jobs once in the same pass. */
+                   newly installed board jobs once in the same pass.  The
+                   next_level board-entry wipe then holds input/gameplay. */
                 scheduler_tick();
+                return;
             }
             continue;
         }

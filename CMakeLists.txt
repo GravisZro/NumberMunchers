@@ -150,18 +150,19 @@ if(NM_BUILD_TESTS AND NOT MINGW)
       NM_ORIGINAL_EXE="${CMAKE_CURRENT_SOURCE_DIR}/re/work/NM_UNP.EXE")
     add_test(NAME nm_sound_tests COMMAND nm_sound_tests)
     add_executable(nm_ui_tests
-      tests/test_ui.c
+      tests/test_ui.c tests/orig_vm.c
       src/gfx.c src/data.c src/game.c src/mathfuncs.c src/troggle.c src/prng.c
       src/event.c src/scheduler.c src/job.c src/draw.c src/attract.c
       src/assets.c src/scene.c src/sound.c src/opl_emu.cpp src/nuked/opl3.c)
     target_include_directories(nm_ui_tests PRIVATE
       ${CMAKE_CURRENT_SOURCE_DIR}/src
       ${CMAKE_CURRENT_SOURCE_DIR}/tests
+      ${UNICORN_INCLUDE_DIR}
       ${SDL2_INCLUDE_DIRS})
     if(TARGET SDL2::SDL2)
-      target_link_libraries(nm_ui_tests PRIVATE SDL2::SDL2 m)
+      target_link_libraries(nm_ui_tests PRIVATE SDL2::SDL2 m ${UNICORN_LIBRARY})
     else()
-      target_link_libraries(nm_ui_tests PRIVATE ${SDL2_LIBRARIES} m)
+      target_link_libraries(nm_ui_tests PRIVATE ${SDL2_LIBRARIES} m ${UNICORN_LIBRARY})
     endif()
     target_compile_definitions(nm_ui_tests PRIVATE
       NM_ORIGINAL_EXE="${CMAKE_CURRENT_SOURCE_DIR}/re/work/NM_UNP.EXE")

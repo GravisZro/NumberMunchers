@@ -47,7 +47,19 @@ static int g_pw_rejected = 0;
 static int g_cal_step = 0;
 static int g_cal_center_x, g_cal_center_y;
 static int g_cal_x_low, g_cal_x_high, g_cal_y_low, g_cal_y_high;
-static int g_joy_hold_key, g_joy_hold_ticks;
+/* Original 0x133b0 joystick polling state:
+   DS:183c/183e button0 armed/held, DS:1840/1842 button1 armed/held,
+   DS:61da/61dc last poll time, DS:61de/61e0 next transition time,
+   DS:61d8 last direction key, DS:1802 pending key, DS:17fc repeat delay. */
+static int g_joy_btn0_armed = 1, g_joy_btn0_hold = 0;
+static int g_joy_btn1_armed = 1, g_joy_btn1_hold = 0;
+static int g_joy_pending_key;
+static int g_joy_last_key;
+static uint32_t g_joy_last_time;
+static uint32_t g_joy_next_time;
+static int g_joy_repeat_delay = 4;
+static double g_ui_orig_tick_accum = 0.0;
+static uint32_t g_ui_orig_ticks = 0;
 static double g_ui_trans_accum = 0.0;
 static AppState g_last_draw_state = (AppState)-1;
 /* Original UI screen wipes: 0=none, 1=title (black centre-out via 0x1220d),
@@ -63,6 +75,7 @@ static int g_content_ops_row;
 static int g_content_ops_backup;
 static int g_content_old_val;
 static int g_content_range_lo_old, g_content_range_hi_old;
+static int g_content_range_lo_new, g_content_range_hi_new;
 static int g_content_error;
 static int g_hof_highlight = -1;
 static int g_hof_highlight_mode = -1;
@@ -155,18 +168,18 @@ static void draw_box_lines(int flags, int ytop, int xleft, int ybottom, int xrig
         draw_hline(xleft - 3, xright + 3, ybottom + 3, c);
     }
     if (flags & 0x10) {
-        /* left vertical double line */
-        for (int y = ytop - 5; y <= ybottom + 5; y++) {
+        /* left vertical double line: inner line is inset 2px at both ends */
+        for (int y = ytop - 5; y <= ybottom + 5; y++)
             gfx_putpixel(xleft - 5, y, c);
+        for (int y = ytop - 3; y <= ybottom + 3; y++)
             gfx_putpixel(xleft - 3, y, c);
-        }
     }
     if (flags & 0x20) {
-        /* right vertical double line (0xa8de flag 0x20) */
-        for (int y = ytop - 5; y <= ybottom + 5; y++) {
+        /* right vertical double line */
+        for (int y = ytop - 5; y <= ybottom + 5; y++)
             gfx_putpixel(xright + 5, y, c);
+        for (int y = ytop - 3; y <= ybottom + 3; y++)
             gfx_putpixel(xright + 3, y, c);
-        }
     }
     (void)flags;
 }
@@ -264,6 +277,17 @@ static void build_mode_list(void) {
 }
 
 void ui_init(void) {
+    g_joy_btn0_armed = 1;
+    g_joy_btn0_hold = 0;
+    g_joy_btn1_armed = 1;
+    g_joy_btn1_hold = 0;
+    g_joy_pending_key = 0;
+    g_joy_last_key = 0;
+    g_joy_last_time = 0;
+    g_joy_next_time = 0;
+    g_joy_repeat_delay = 4;
+    g_ui_orig_tick_accum = 0.0;
+    g_ui_orig_ticks = 0;
     g_state = ST_VERSION;
     g_version_timer = 0.0;
     g_version_anim_step = 0;
@@ -297,8 +321,14 @@ void ui_enter_menu(void) {
 /* Original title-menu idle timeout: 30 seconds without input enters the
    auto-playing attract/demo mode (main-screen action 2 / 0x89ad). */
 void ui_update(double dt) {
-    if (g_state == ST_OPT_CALIBRATE && g_cal_step == 0 && nm_joy_present())
-        g_cal_step = 1;
+    if (dt > 0.0) {
+        g_ui_orig_tick_accum += dt * ORIGINAL_TICKS_PER_SECOND;
+        if (g_ui_orig_tick_accum >= 1.0) {
+            uint32_t inc = (uint32_t)g_ui_orig_tick_accum;
+            g_ui_orig_tick_accum -= (double)inc;
+            g_ui_orig_ticks += inc;
+        }
+    }
     if (g_state != ST_GAME) {
         if (g_ui_wipe_mode && g_ui_wipe_fresh) {
             g_ui_wipe_fresh = 0;
@@ -366,14 +396,9 @@ void ui_enter_hof_select(void) {
 }
 
 void ui_enter_hall(int mode, int wait_space) {
-    /* Action 3 setup at 0x12927: 0x12b1f wipes to 17a3 cyan from the edges
-       inward, then 0x1220d wipes to 17a5 index 0 from the centre outward
-       before 0x12478 draws the Hall screen. */
-    if (g_last_draw_state != (AppState)-1) {
-        g_ui_wipe_mode = 2;
-        g_ui_wipe_fresh = 1;
-        gfx_transition_begin_solid(11, 2, 10);
-    }
+    /* Main-menu Hall selection (0xe99e) and normal game-over (0x88d1) call
+       0x12478 directly with wait_space flag 7; only demo screen action 3
+       (0x12927) runs the cyan/black wipes (implemented by attract.c). */
     g_hof_sel = mode;
     g_hall_wait_space = wait_space;
     g_state = ST_HALL;
@@ -458,7 +483,10 @@ void ui_enter_option_password_prompt(void) {
 }
 
 void ui_enter_option_calibrate(void) {
-    g_cal_step = 0;
+    /* 0x1305d: if the port sample (0x13244) already sees a centered/attached
+       stick, start at step 0 ("Center your joystick."); otherwise show the
+       separate attach prompt (-1) until a key is pressed with a stick. */
+    g_cal_step = nm_joy_present() ? 0 : -1;
     g_cal_center_x = g_cal_center_y = 512;
     g_cal_x_low = g_cal_x_high = g_cal_y_low = g_cal_y_high = 0;
     g_state = ST_OPT_CALIBRATE;
@@ -616,11 +644,13 @@ static void draw_hall_mode(int mode, int attract) {
             gfx_draw_text(319 - 57 - sw, y, score, tc, 8);
         }
     }
-    /* footer at y=185 centered: demo uses any-key prompt, browser uses Space */
-    if (attract)
-        draw_text_box(0x140, 190, 0, 3, 0, "Press a key for Muncher Menu");
-    else
+    /* 0x12478: arg == 7 (caller waits with 0xa7e:0xba9 on ESC/Enter/Space)
+       uses the Space footer; all other callers (demo/preview) use the
+       any-key Muncher Menu footer. */
+    if (!attract && g_hall_wait_space)
         draw_text_box(0x140, 190, 0, 3, 0, " Press Space Bar to continue.");
+    else
+        draw_text_box(0x140, 190, 0, 3, 0, "Press a key for Muncher Menu");
 }
 
 static void draw_hall(void) {
@@ -687,9 +717,10 @@ static void draw_options(void) {
         const char *item = option_items[i];
         char joybuf[32];
         if (i == 4) {
-            snprintf(joybuf, sizeof(joybuf), " Turn Joystick %s ",
-                     (cfg_get_byte(0x52) & 1) ? "ON " : "OFF");
-            item = joybuf;
+            /* 0xeef5..0xef32: enabled joystick shows " Turn Joystick OFF "
+               (action label), disabled shows the original " Turn Joystick ON  ". */
+            item = (cfg_get_byte(0x52) & 1) ?
+                   " Turn Joystick OFF " : " Turn Joystick ON  ";
         }
         draw_list_item(50, y, item, i + 1, 1,
                        (g_opt_sel == i + 1));
@@ -751,26 +782,51 @@ static const char *content_row_name(int r) {
     return names[r];
 }
 
+/* DS:0x2026 allowable Range bounds per content row (Multiples, Factors,
+   Primes, Equality, Inequality). */
+static const int nm_content_allow_lo[5] = { 2, 3, 2, 1, 1 };
+static const int nm_content_allow_hi[5] = { 20, 99, 199, 50, 50 };
+
 static void draw_content_range_dialog(void) {
     int r = g_content_row;
+    if (r < 0 || r > 4) r = 0;
     int lo = cfg_get_word(0x34 + r * 2);
     int hi = cfg_get_word(0x3e + r * 2);
     gfx_clear(0);
-    draw_text_box(0x48, 0, 3, 0, 3, "Modify Range:");
+    char title[64];
+    snprintf(title, sizeof(title), "Modify Range:%s", nm_mode_names[r]);
+    draw_text_box(0x48, 0, 3, 0, 3, title);
     char buf[128];
-    gfx_draw_text(5, 29, "Allowable range:", ui_fg(), 8);
-    gfx_draw_text(5 + 16 * 8, 29, " 0 - 199", ui_fg(), 8);
-    snprintf(buf, sizeof(buf), "Current lower limit: %d", lo);
+    snprintf(buf, sizeof(buf), "Allowable range: %d - %d",
+             nm_content_allow_lo[r], nm_content_allow_hi[r]);
     gfx_draw_text(5, 41, buf, ui_fg(), 8);
-    snprintf(buf, sizeof(buf), "Current upper limit: %d", hi);
-    gfx_draw_text(5, 53, buf, ui_fg(), 8);
-    gfx_draw_text(5, 65, g_content_substage == 0 ?
-                  "Enter new lower limit:" : "Enter new upper limit:", ui_fg(), 8);
-    gfx_rect(5, 77, 70, 92, ui_fg());
-    gfx_draw_text(10, 81, g_content_input, ui_fg(), 8);
+    gfx_draw_text(5, 65, "Current lower limit:", ui_fg(), 8);
+    snprintf(buf, sizeof(buf), "%d", lo);
+    gfx_draw_text(197, 65, buf, ui_fg(), 8);
+    gfx_draw_text(5, 121, "Current upper limit: ", ui_fg(), 8);
+    snprintf(buf, sizeof(buf), "%d", hi);
+    gfx_draw_text(197, 121, buf, ui_fg(), 8);
+    gfx_draw_text(5, 81, "Enter new lower limit:", ui_fg(), 8);
+    gfx_draw_text(5, 137, "Enter new upper limit:", ui_fg(), 8);
+    /* 0xa7e:0x2e3 fields at x=192, lower y=73..92 / upper y=113..132. */
+    gfx_fill_rect(192, 73, 268, 92, 0);
+    gfx_rect(192, 73, 268, 92, ui_fg());
+    gfx_fill_rect(192, 113, 268, 132, 0);
+    gfx_rect(192, 113, 268, 132, ui_fg());
+    if (g_content_substage == 0) {
+        gfx_draw_text(197, 78, g_content_input, ui_fg(), 8);
+        gfx_fill_rect(197 + (int)strlen(g_content_input) * 8, 78,
+                      204 + (int)strlen(g_content_input) * 8, 85, ui_fg());
+    } else {
+        gfx_draw_text(197, 118, g_content_input, ui_fg(), 8);
+        gfx_fill_rect(197 + (int)strlen(g_content_input) * 8, 118,
+                      204 + (int)strlen(g_content_input) * 8, 125, ui_fg());
+    }
     if (g_content_error) {
-        gfx_draw_text(5, 103, "The value entered", ui_fg(), 8);
-        gfx_draw_text(5, 113, "must be in this range.", ui_fg(), 8);
+        gfx_draw_text(5, 157,
+            g_content_error == 2 ?
+            "Low limit must be <= upper limit." :
+            "The value entered must be in this range.", ui_fg(), 8);
     }
     draw_text_box(0x04, 172, 3, 0, 3,
         "Type number, then press Enter.\nEscape: Cancel changes\n");
@@ -778,7 +834,7 @@ static void draw_content_range_dialog(void) {
 
 static void draw_content_maxmult_dialog(void) {
     gfx_clear(0);
-    draw_text_box(0x48, 0, 3, 0, 3, "Modify Other: Multiples");
+    draw_text_box(0x48, 0, 3, 0, 3, "Modify Other: Multiples ");
     int r = 0;
     int lo = cfg_get_word(0x34 + r * 2);
     int hi = cfg_get_word(0x3e + r * 2);
@@ -811,8 +867,8 @@ static void draw_content_ops_dialog(void) {
     gfx_clear(0);
     int r = g_content_row;
     draw_text_box(0x48, 0, 3, 0, 3,
-                  r == 3 ? "Modify Other: Equality" :
-                           "Modify Other: Inequality");
+                  r == 3 ? "Modify Other: Equality " :
+                           "Modify Other: Inequality ");
     gfx_draw_text(21, 33, "Operation", ui_fg(), 8);
     gfx_draw_text(200, 33, "Use", ui_fg(), 8);
     static const char *ops[4] = {
@@ -943,25 +999,22 @@ static void draw_option_content(void) {
 static void draw_option_erase(void) {
     clear_screen_black();
     if (g_erase_target == 99) {
-        /* 0x14f02: Erase ALL confirmation screen with the long warning and
-           generic Yes/No selector (initial selection No). */
+        /* 0x14f02: title/footer boxes plus the exact 0xc0 vertically centered
+           warning text box (DS:0x221e, including its padding spaces) and
+           the generic Yes/No widget at DS:0x22c4 coords (y=121, x=105/155). */
+        clear_screen_black();
         draw_text_box(0x48, 0, 3, 0, 3, "Erase Hall of Fame: ALL lists");
         draw_text_box(0x04, 172, 3, 0, 3,
             "Use Arrows to move, then press Enter.\nEscape: Cancel\n");
-        static const char *warn[5] = {
-            "You are about to PERMANENTLY delete ALL",
-            "of the entries from ALL of the Hall of ",
-            "Fame lists.",
-            "",
-            "Do you really want to do this?"
-        };
-        for (int i = 0; i < 5; i++) {
-            if (!warn[i][0]) continue;
-            int w = (int)strlen(warn[i]) * 8;
-            gfx_draw_text((320 - w) / 2, 46 + i * 10, warn[i], ui_fg(), 8);
-        }
-        draw_list_item(115, 120, " Yes ", 1, 0, g_erase_all_yes == 1);
-        draw_list_item(165, 120, " No ", 2, 0, g_erase_all_yes == 0);
+        draw_text_box(0xc0, 0, 3, 0, 3,
+            "You are about to PERMANENTLY delete ALL\n"
+            "of the entries from ALL of the Hall of \n"
+            "Fame lists.                            \n"
+            "\n"
+            "Do you really want to do this?         \n"
+            "\n\n\n\n");
+        draw_list_item(105, 121, " Yes ", 1, 0, g_erase_all_yes == 1);
+        draw_list_item(155, 121, " No ", 2, 0, g_erase_all_yes == 0);
         return;
     }
     draw_text_box(0x48, 0, 3, 0, 3, "Select Hall of Fame");
@@ -990,7 +1043,7 @@ static void draw_option_erase_mode(void) {
     for (const char *p = mn; *p && n < 31; p++)
         if (*p != ' ') clean[n++] = *p;
     clean[n] = 0;
-    snprintf(title, sizeof(title), "Erase Hall of Fame: %s", clean);
+    snprintf(title, sizeof(title), "Erase Hall of Fame:%s", nm_mode_names[g_erase_mode]);
     draw_text_box(0x48, 0, 3, 0, 3, title);
     if (g_erase_entry_count == 0) {
         draw_text_box(0x140, 70, 3, 0, 3,
@@ -1055,47 +1108,45 @@ static void draw_option_password_prompt(void) {
 static void draw_option_calibrate(void) {
     clear_screen_black();
     draw_text_box(0x48, 0, 3, 0, 3, "Calibrate Joystick");
-    static const char *prompts[7] = {
-        "Attach joystick to computer.",
-        "Center your joystick.",
-        "Position your joystick: left",
-        "Position your joystick: right",
-        "Position your joystick: up",
-        "Position your joystick: down",
-        "Your joystick is ready for use."
+    static const char *prompts[6] = {
+        "\nCenter your joystick.\n",
+        "\nPosition your joystick: left\n",
+        "\nPosition your joystick: right\n",
+        "\nPosition your joystick: up\n",
+        "\nPosition your joystick: down\n",
+        "\nYour joystick is ready for use.\n"
     };
-    gfx_fill_rect(0, 81, 319, 118, 0);
-    gfx_rect(0, 81, 319, 118, ui_lines());
-    gfx_rect(2, 83, 317, 116, ui_lines());
-    gfx_draw_text_centered(95, prompts[g_cal_step % 7], ui_fg(), 8);
-    gfx_draw_text(0, 176, "Press Space Bar to continue.", ui_fg(), 8);
-    gfx_draw_text(0, 185, "Escape: Options Menu", ui_fg(), 8);
+    const char *prompt = (g_cal_step < 0) ?
+        "\nAttach joystick to computer.\n" :
+        prompts[g_cal_step > 5 ? 5 : g_cal_step];
+    /* 0xa7e:0x78a -> 0xaf6a: flags 0xc3 centered modal, wait ESC/Enter/Space. */
+    draw_text_box(0xc3, 0, 3, 0, 3, prompt);
+    draw_text_box(0x04, 172, 3, 0, 3,
+        "Press Space Bar to continue.\nEscape: Options Menu");
 }
 
 static void draw_name_entry(void) {
-    clear_screen_black();
-    draw_outer_border();
-    const char *l1 = "You made it into the";
-    const char *l2 = "Number Munchers Hall of Fame!";
-    if (g_name_msg_kind == 2) {
-        l1 = "You have the Number Munchers";
-        l2 = "Hall of Fame best score!";
-    } else if (g_name_msg_kind == 3) {
-        l1 = "A Number Munchers Hall of Fame";
-        l2 = "perfect score!!!";
-    }
-    gfx_draw_text((320 - (int)strlen(l1) * 8) / 2, 35, l1, ui_fg(), 8);
-    gfx_draw_text((320 - (int)strlen(l2) * 8) / 2, 44, l2, ui_fg(), 8);
-    const char *congrats = "Congratulations!";
-    gfx_draw_text((320 - (int)strlen(congrats) * 8) / 2, 53,
-                  congrats, ui_fg(), 8);
-    const char *prompt = "Type your name, and press Enter.";
-    gfx_draw_text((320 - (int)strlen(prompt) * 8) / 2, 85, prompt,
-                  ui_fg(), 8);
-    gfx_rect(40, 105, 280, 121, ui_fg());
-    gfx_draw_text(48, 109, g_name_input, ui_fg(), 8);
-    /* blinking cursor */
-    gfx_fill_rect(48 + g_name_len * 8, 109, 55 + g_name_len * 8, 116, ui_fg());
+    /* 0xc8d3 builds the same static buffer that starts with
+       "\nCongratulations!\n", appends the selected header, then the tail
+       template "\n\n\n\n\n\nType your name, and press Enter.\n". */
+    const char *header = "You made it into the\nNumber Munchers Hall of Fame!";
+    if (g_name_msg_kind == 2)
+        header = "You have the Number Munchers\nHall of Fame best score!";
+    else if (g_name_msg_kind == 3)
+        header = "A Number Munchers Hall of Fame\nperfect score!!!";
+    char text[512];
+    snprintf(text, sizeof(text),
+             "\nCongratulations!\n%s\n\n\n\n\n\n"
+             "Type your name, and press Enter.\n", header);
+    draw_text_box(0xc3, 10, 3, 0, 3, text);
+    /* 0xa7e:0x2e3 field: rect (50,96)-(268,115), white outline, text at
+       (55,101) using the 8x8 font. */
+    gfx_fill_rect(50, 96, 268, 115, 0);
+    gfx_rect(50, 96, 268, 115, ui_fg());
+    gfx_draw_text(55, 101, g_name_input, ui_fg(), 8);
+    /* text cursor at the next 8-pixel cell */
+    gfx_fill_rect(55 + g_name_len * 8, 101,
+                  62 + g_name_len * 8, 108, ui_fg());
 }
 
 static void name_entry_commit(void) {
@@ -1234,6 +1285,8 @@ static void content_open_range(void) {
     g_content_error = 0;
     g_content_range_lo_old = cfg_get_word(0x34 + g_content_row * 2);
     g_content_range_hi_old = cfg_get_word(0x3e + g_content_row * 2);
+    g_content_range_lo_new = g_content_range_lo_old;
+    g_content_range_hi_new = g_content_range_hi_old;
 }
 
 static void content_open_maxmult(void) {
@@ -1257,34 +1310,43 @@ static void content_open_ops(void) {
 static void update_content_from_keys(int key) {
     if (g_content_dialog == 1) { /* Modify Range */
         int r = g_content_row;
-        int lo = cfg_get_word(0x34 + r * 2);
-        int hi = cfg_get_word(0x3e + r * 2);
+        if (r < 0 || r > 4) r = 0;
+        int alo = nm_content_allow_lo[r];
+        int ahi = nm_content_allow_hi[r];
         if (key == K_ESC) {
+            /* Both values are committed only after both inputs validate. */
             cfg_set_word(0x34 + r * 2, g_content_range_lo_old);
             cfg_set_word(0x3e + r * 2, g_content_range_hi_old);
             g_content_dialog = 0;
+            g_content_error = 0;
             return;
         }
         if (key == K_ENTER) {
             int v = atoi(g_content_input);
-            int ok = 1;
-            if (g_content_substage == 0) {
-                if (g_content_input[0] == 0 || v < 0 || v > 199 || v > hi) ok = 0;
-                if (ok) {
-                    cfg_set_word(0x34 + r * 2, v);
-                    g_content_substage = 1;
-                    g_content_input[0] = 0;
-                    g_content_error = 0;
-                }
-            } else {
-                if (g_content_input[0] == 0 || v < 0 || v > 199 || v < lo) ok = 0;
-                if (ok) {
-                    cfg_set_word(0x3e + r * 2, v);
-                    g_content_dialog = 0;
-                    g_content_error = 0;
-                }
+            int ok = g_content_input[0] != 0 && v >= alo && v <= ahi;
+            if (!ok) {
+                g_content_error = 1;
+                return;
             }
-            if (!ok) g_content_error = 1;
+            if (g_content_substage == 0) {
+                g_content_range_lo_new = v;
+                g_content_substage = 1;
+                g_content_input[0] = 0;
+                g_content_error = 0;
+                return;
+            }
+            g_content_range_hi_new = v;
+            if (g_content_range_lo_new > g_content_range_hi_new) {
+                /* 0x1451c shows the low<=upper message and restarts input. */
+                g_content_error = 2;
+                g_content_substage = 0;
+                g_content_input[0] = 0;
+                return;
+            }
+            cfg_set_word(0x34 + r * 2, g_content_range_lo_new);
+            cfg_set_word(0x3e + r * 2, g_content_range_hi_new);
+            g_content_dialog = 0;
+            g_content_error = 0;
             return;
         }
         content_input_key(key, 3);
@@ -1478,7 +1540,7 @@ void ui_key(int key) {
             g_hall_return = ST_MENU;
             g_hof_highlight = -1;
             g_hof_highlight_mode = -1;
-            ui_enter_hall(mode, 0);
+            ui_enter_hall(mode, 7);
         } else if (key == K_ESC) {
             ui_enter_menu();
         }
@@ -1577,14 +1639,17 @@ void ui_key(int key) {
         break;
     case ST_OPT_ERASE:
         if (g_erase_target == 99) {
+            /* 0x1218:0x0def generic Yes/No widget (initial selection No). */
             if (key == K_LEFT || key == 'y' || key == 'Y') {
                 g_erase_all_yes = 1;
             } else if (key == K_RIGHT || key == 'n' || key == 'N') {
                 g_erase_all_yes = 0;
+            } else if (key == K_UP || key == K_DOWN) {
+                /* no change */
             } else if (key == K_ESC) {
                 g_erase_target = -1;
                 g_erase_all_yes = 0;
-            } else if (key == K_ENTER || key == K_SPACE) {
+            } else {
                 if (g_erase_all_yes == 1) {
                     hof_clear_all();
                     ui_save_cfg();
@@ -1706,41 +1771,40 @@ void ui_key(int key) {
         break;
     }
     case ST_OPT_CALIBRATE: {
+        /* 0xa7e:0x78a waits on ESC/Enter/Space only (DS:0x864). */
         if (key == K_ESC) {
             ui_enter_options();
         } else if (key == K_SPACE || key == K_ENTER) {
             int ax = 0, ay = 0;
             nm_joy_axes(&ax, &ay);
-            if (g_cal_step == 0) {
-                /* Wait for attach detection (handled in ui_update). */
-            } else if (g_cal_step == 1) {
+            if (g_cal_step < 0) {
+                if (nm_joy_present()) g_cal_step = 0;
+            } else if (g_cal_step == 0) { /* center */
                 g_cal_center_x = ax;
                 g_cal_center_y = ay;
-                g_cal_step = 2;
-            } else if (g_cal_step == 2) { /* left */
+                g_cal_step = 1;
+            } else if (g_cal_step == 1) { /* left */
                 int dx = g_cal_center_x - ax;
                 dx >>= 1;
                 g_cal_x_low = g_cal_center_x - dx;
-                g_cal_step = 3;
-            } else if (g_cal_step == 3) { /* right */
+                g_cal_step = 2;
+            } else if (g_cal_step == 2) { /* right */
                 int dx = ax - g_cal_center_x;
                 dx >>= 1;
                 g_cal_x_high = g_cal_center_x + dx;
-                g_cal_step = 4;
-            } else if (g_cal_step == 4) { /* up */
+                g_cal_step = 3;
+            } else if (g_cal_step == 3) { /* up */
                 int dy = g_cal_center_y - ay;
                 dy >>= 1;
                 g_cal_y_low = g_cal_center_y - dy;
-                g_cal_step = 5;
-            } else if (g_cal_step == 5) { /* down */
+                g_cal_step = 4;
+            } else if (g_cal_step == 4) { /* down */
                 int dy = ay - g_cal_center_y;
                 dy >>= 1;
                 g_cal_y_high = g_cal_center_y + dy;
-                g_cal_step = 6;
+                g_cal_step = 5;
             } else {
-                /* 0x13196/0x131ba: ready flag + save calibrated thresholds.
-                   Config 0x52 stores enabled bit 0 only; persistence of the
-                   calibrated state is indicated by nonzero thresholds 0x86. */
+                /* 0x13196/0x131ba: ready flag + save calibrated thresholds. */
                 cfg_set_word(0x86, g_cal_y_low);
                 cfg_set_word(0x88, g_cal_y_high);
                 cfg_set_word(0x8a, g_cal_x_high);
@@ -1769,33 +1833,9 @@ void ui_key(int key) {
     }
 }
 
-int ui_poll_joystick(void) {
-    if (g_state == ST_OPT_CALIBRATE || g_state == ST_NAME_ENTRY ||
-        g_state == ST_OPT_PASSWORD || g_state == ST_OPT_PASSWORD_PROMPT)
-        return 0;
-    /* 0x133b0: enabled bit 0 and calibrated thresholds (word 86 nonzero). */
-    if (!(cfg_get_byte(0x52) & 0x01)) return 0;
-    if (cfg_get_word(0x86) == 0) return 0;
-    int ax = 0, ay = 0;
-    nm_joy_axes(&ax, &ay);
-    /* 0x1330c builds the original 6-bit direction/button mask, then indexes
-       the DS:0x54c 64-entry key table:
-         bit 0x01 axis1 < low   = up
-         bit 0x02 axis0 > high  = right
-         bit 0x04 axis1 > high  = down
-         bit 0x08 axis0 < low   = left
-         bit 0x10 button 1      = Enter
-         bit 0x20 button 0      = Space
-       Combinations of opposite directions index zero entries; button bits
-       occupy table regions that override direction bits (button 0 wins over
-       button 1). */
-    int bits = 0;
-    if (ay < cfg_get_word(0x86)) bits |= 0x01;
-    if (ay > cfg_get_word(0x88)) bits |= 0x04;
-    if (ax < cfg_get_word(0x8c)) bits |= 0x08;
-    if (ax > cfg_get_word(0x8a)) bits |= 0x02;
-    if (nm_joy_button(1)) bits |= 0x10;
-    if (nm_joy_button(0)) bits |= 0x20;
+static int joy_key_from_bits(int bits)
+{
+    /* DS:0x54c 64-entry table semantics for the original 6-bit mask. */
     int key = 0;
     if (bits & 0x20) key = K_SPACE;
     else if (bits & 0x10) key = K_ENTER;
@@ -1808,20 +1848,87 @@ int ui_poll_joystick(void) {
         default: key = 0; break;
         }
     }
-    if (key == 0) {
-        g_joy_hold_key = 0;
-        g_joy_hold_ticks = 0;
+    return key;
+}
+
+static int joy_build_bits(void)
+{
+    int ax = 0, ay = 0;
+    nm_joy_axes(&ax, &ay);
+    int bits = 0;
+    if (ay < cfg_get_word(0x86)) bits |= 0x01;
+    if (ay > cfg_get_word(0x88)) bits |= 0x04;
+    if (ax < cfg_get_word(0x8c)) bits |= 0x08;
+    if (ax > cfg_get_word(0x8a)) bits |= 0x02;
+    if (nm_joy_button(1)) bits |= 0x10;
+    if (nm_joy_button(0)) bits |= 0x20;
+    return bits;
+}
+
+int ui_poll_joystick(void) {
+    if (g_state == ST_OPT_CALIBRATE || g_state == ST_NAME_ENTRY ||
+        g_state == ST_OPT_PASSWORD || g_state == ST_OPT_PASSWORD_PROMPT)
+        return 0;
+    /* 0x133b0: requires 5aaa bits 0+1 (enabled + calibrated), matching the
+       config load/calibration gates (cfg bit0 and nonzero thresholds). */
+    if (!(cfg_get_byte(0x52) & 0x01)) return 0;
+    if (cfg_get_word(0x86) == 0) return 0;
+
+    /* Button 0 edge path (0x133cc..0x13427).  Armed flag starts 1. */
+    if (nm_joy_button(0)) {
+        if (g_joy_btn0_armed) {
+            g_joy_btn0_hold = 1;
+            g_joy_btn0_armed = 0;
+            return joy_key_from_bits(joy_build_bits());
+        }
+        return 0;
+    } else if (g_joy_btn0_hold) {
+        g_joy_btn0_armed = 1;
+        g_joy_btn0_hold = 0;
         return 0;
     }
-    if (key != g_joy_hold_key) {
-        g_joy_hold_key = key;
-        g_joy_hold_ticks = 0;
+
+    /* Button 1 edge path (0x13427..0x13483). */
+    if (nm_joy_button(1)) {
+        if (g_joy_btn1_armed) {
+            g_joy_btn1_hold = 1;
+            g_joy_btn1_armed = 0;
+            return joy_key_from_bits(joy_build_bits());
+        }
+        return 0;
+    } else if (g_joy_btn1_hold) {
+        g_joy_btn1_armed = 1;
+        g_joy_btn1_hold = 0;
+        return 0;
+    }
+
+    /* Direction repeat state machine (0x13483..0x1356e).  Original only
+       runs it when 5aaa bits2/3 are clear and 0x17fe is set. */
+    uint32_t now = g_ui_orig_ticks;
+    uint32_t delay = (uint32_t)g_joy_repeat_delay;
+    if (g_joy_next_time - delay > g_joy_last_time)
+        g_joy_next_time += delay;
+
+    if (g_joy_last_time >= g_joy_next_time) {
+        g_joy_last_time = now;
+        g_joy_next_time = now + delay;
+        /* DS:1800 is initialized to 1 and never cleared in normal flow, so
+           the pending key is always returned and the pending slot reset. */
+        int key = g_joy_pending_key;
+        g_joy_pending_key = 0;
         return key;
     }
-    g_joy_hold_ticks++;
-    if ((key == K_UP || key == K_DOWN || key == K_LEFT || key == K_RIGHT) &&
-        g_joy_hold_ticks > 18 && (g_joy_hold_ticks % 4) == 0)
-        return key;
+
+    g_joy_last_time = now;
+    /* 0x1352d..0x13541 compares the whole clock against delay/2 (not
+       next-delay/2), then polls the direction key on every later poll and
+       suppresses duplicates while the same pending key remains staged. */
+    if (now <= delay / 2u) return 0;
+    int key = joy_key_from_bits(joy_build_bits());
+    if (g_joy_pending_key != 0 && key == g_joy_last_key)
+        return 0;
+    g_joy_pending_key = key;
+    g_joy_last_key = key;
     return 0;
 }
 
@@ -1835,8 +1942,11 @@ void ui_mouse_click(int x, int y) {
         for (int i = 0; i < 5; i++) {
             int yy = 91 + i * 11;
             if (y >= yy - 2 && y <= yy + 9 && x >= 45 && x <= 300) {
-                g_menu_sel = i + 1;
-                ui_key(K_ENTER);
+                /* Generic 0xd430 widget: clicking a different item only
+                   moves selection (0xfb); clicking the already-selected
+                   item converts to Enter (0x0d) and activates it. */
+                if (g_menu_sel == i + 1) ui_key(K_ENTER);
+                else g_menu_sel = i + 1;
                 return;
             }
         }
@@ -1844,8 +1954,13 @@ void ui_mouse_click(int x, int y) {
     case ST_MENU_PLAY_PROMPT:
     case ST_PLAY_AGAIN:
         if (y >= 102 && y <= 115) {
-            if (x >= 112 && x <= 158) { g_prompt_return = 0; ui_key(K_ENTER); }
-            else if (x >= 162 && x <= 210) { g_prompt_return = 1; ui_key(K_ENTER); }
+            if (x >= 112 && x <= 158) {
+                if (g_prompt_return == 0) ui_key(K_ENTER);
+                else g_prompt_return = 0;
+            } else if (x >= 162 && x <= 210) {
+                if (g_prompt_return == 1) ui_key(K_ENTER);
+                else g_prompt_return = 1;
+            }
         }
         break;
     case ST_MODE_SELECT:
@@ -1856,9 +1971,9 @@ void ui_mouse_click(int x, int y) {
         for (int i = 0; i < g_mode_count; i++) {
             int yy = y0 + i * 11;
             if (y >= yy - 2 && y <= yy + 9 && x >= 86 && x <= 300) {
-                if (g_state == ST_MODE_SELECT) g_mode_sel = i;
-                else g_hof_sel = i;
-                ui_key(K_ENTER);
+                int *sel = (g_state == ST_MODE_SELECT) ? &g_mode_sel : &g_hof_sel;
+                if (*sel == i) ui_key(K_ENTER);
+                else *sel = i;
                 return;
             }
         }
@@ -1874,8 +1989,8 @@ void ui_mouse_click(int x, int y) {
         for (int i = 0; i < 6; i++) {
             int yy = 72 + i * 11;
             if (y >= yy - 2 && y <= yy + 9 && x >= 46 && x <= 300) {
-                g_opt_sel = i + 1;
-                ui_key(K_ENTER);
+                if (g_opt_sel == i + 1) ui_key(K_ENTER);
+                else g_opt_sel = i + 1;
                 return;
             }
         }
@@ -1884,24 +1999,29 @@ void ui_mouse_click(int x, int y) {
         for (int i = 0; i < 11; i++) {
             int yy = 49 + i * 11;
             if (y >= yy - 2 && y <= yy + 9 && x >= 46 && x <= 300) {
-                g_opt_sub_sel = i;
-                ui_key(K_ENTER);
+                if (g_opt_sub_sel == i) ui_key(K_ENTER);
+                else g_opt_sub_sel = i;
                 return;
             }
         }
         break;
     case ST_OPT_ERASE:
         if (g_erase_target == 99) {
-            if (y >= 118 && y <= 131) {
-                if (x >= 112 && x <= 158) ui_key('y');
-                else if (x >= 162 && x <= 210) ui_key('n');
+            if (y >= 118 && y <= 132) {
+                if (x >= 102 && x <= 150) {
+                    if (g_erase_all_yes == 1) ui_key(K_ENTER);
+                    else g_erase_all_yes = 1;
+                } else if (x >= 152 && x <= 200) {
+                    if (g_erase_all_yes == 0) ui_key(K_ENTER);
+                    else g_erase_all_yes = 0;
+                }
             }
         } else {
             for (int i = 0; i < 7; i++) {
                 int yy = ERASE_SELECT_Y0 + i * ERASE_SELECT_STEP;
                 if (y >= yy - 2 && y <= yy + 9 && x >= 76 && x <= 300) {
-                    g_opt_sub_sel = i;
-                    ui_key(K_ENTER);
+                    if (g_opt_sub_sel == i) ui_key(K_ENTER);
+                    else g_opt_sub_sel = i;
                     return;
                 }
             }

@@ -106,12 +106,14 @@ int game_attract_wants_score(void) {
            (g_attract_phase == ATTRACT_BOARD ||
             g_attract_phase == ATTRACT_FEEDBACK ||
             g_attract_phase == ATTRACT_BOARD_HOLD ||
-            g_attract_phase == ATTRACT_WIPE_HALL);
+            g_attract_phase == ATTRACT_WIPE_HALL_CYAN ||
+            g_attract_phase == ATTRACT_WIPE_HALL_BLACK);
 }
 
 
 int game_attract_phase(void) { return g_attract_phase; }
 int game_attract_wipe_frame(void) { return g_attract_wipe_frame; }
+int game_attract_timer(void) { return g_attract_timer; }
 void game_attract_stop(void) { g_attract_active = 0; }
 void attract_board_complete(void) {
     if (g_attract_phase == ATTRACT_BOARD)
@@ -120,9 +122,11 @@ void attract_board_complete(void) {
 
 static void attract_begin_hall_transition(int collision) {
     g_attract_wipe_collision = collision;
+    /* 0x88b2 queues screen action 3 (0x12927).  Action 3 first calls
+       0x1243e -> 0x10d2:0x223(15), holding the terminal board for 15
+       original PIT ticks before the cyan/black wipes. */
     g_attract_phase = ATTRACT_BOARD_HOLD;
-    /* 39 capture frames after a terminal = 0.5565 s ~= 33 ticks at 60 Hz. */
-    g_attract_timer = 33;
+    g_attract_timer = orig_ticks_to_60hz(15);
 }
 
 void attract_update(int ticks) {
@@ -131,10 +135,15 @@ void attract_update(int ticks) {
         case ATTRACT_BOARD: {
             if (g_game.message_timer > 0) g_game.message_timer--;
             if (game_msg_modal_active() || g_game.game_over) {
+                /* Demo wrong-answer/eaten modals call 0x1056:0x764
+                   (0x10cc4), which waits 150 original PIT ticks.  The
+                   board-complete path calls 0x88b2 directly (no feedback
+                   hold). */
                 g_attract_wipe_collision =
                     (game_msg_modal_active() && game_msg_modal_kind() == 1);
                 g_attract_phase = ATTRACT_FEEDBACK;
                 g_attract_timer = orig_ticks_to_60hz(150);
+                if (g_attract_timer < 1) g_attract_timer = 1;
                 break;
             }
             /* Demo gameplay jobs advance at the original public PIT tick rate
@@ -154,62 +163,72 @@ void attract_update(int ticks) {
             if (g_game.message_timer > 0) g_game.message_timer--;
             if (--g_attract_timer <= 0) {
                 game_clear_modal_feedback();
+                /* 0x88b2 schedules screen action 3 after the modal's 150
+                   tick bypass wait. */
                 g_attract_phase = ATTRACT_BOARD_HOLD;
-                g_attract_timer = 33;
+                g_attract_timer = orig_ticks_to_60hz(15);
             }
             break;
         case ATTRACT_BOARD_HOLD:
             if (--g_attract_timer <= 0) {
-                g_attract_phase = ATTRACT_WIPE_HALL;
+                /* 0x12b1f: cyan edge-in Wipe (effect 6 orientation 2,
+                   speed 10, resource 0x17a3 / palette index 11). */
+                g_attract_phase = ATTRACT_WIPE_HALL_CYAN;
                 g_attract_wipe_frame = 0;
-                g_attract_wipe_steps = g_attract_wipe_collision ? 6 : 7;
-                g_attract_timer = g_attract_wipe_steps;
+                g_attract_timer = 16;
+                gfx_transition_begin_solid(11, 2, 10);
             }
             break;
-        case ATTRACT_WIPE_HALL:
-            if (g_attract_timer > 1) {
-                g_attract_timer--;
-                g_attract_wipe_frame++;
-            } else {
-                g_attract_timer = 0;
+        case ATTRACT_WIPE_HALL_CYAN:
+            g_attract_wipe_frame++;
+            if (!gfx_transition_active()) {
+                /* 0x1220d: black/index-0 centre-out Wipe (orientation 1,
+                   speed 10, resource 0x17a5). */
+                g_attract_phase = ATTRACT_WIPE_HALL_BLACK;
+                g_attract_wipe_frame = 0;
+                g_attract_timer = 16;
+                gfx_transition_begin_solid(0, 1, 10);
+            }
+            break;
+        case ATTRACT_WIPE_HALL_BLACK:
+            g_attract_wipe_frame++;
+            if (!gfx_transition_active()) {
                 g_attract_phase = ATTRACT_HALL;
                 g_attract_timer = orig_ticks_to_60hz(450);
+                if (g_attract_timer < 1) g_attract_timer = 1;
             }
             break;
         case ATTRACT_HALL:
             if (--g_attract_timer <= 0) {
+                /* 0x121d4 schedules screen action 1 (0x1289d), which runs
+                   0x1220d's black/index-0 centre-out wipe before drawing
+                   the title/splash PCX. */
                 g_attract_phase = ATTRACT_WIPE_SPLASH;
                 g_attract_wipe_frame = 0;
-                g_attract_timer = 6;
+                g_attract_timer = 16;
+                gfx_transition_begin_solid(0, 1, 10);
             }
             break;
         case ATTRACT_WIPE_SPLASH:
-            if (g_attract_timer > 1) {
-                g_attract_timer--;
-                g_attract_wipe_frame++;
-            } else {
-                g_attract_timer = 0;
+            g_attract_wipe_frame++;
+            if (!gfx_transition_active()) {
                 g_attract_phase = ATTRACT_SPLASH;
                 g_attract_timer = orig_ticks_to_60hz(450);
+                if (g_attract_timer < 1) g_attract_timer = 1;
             }
             break;
         case ATTRACT_SPLASH:
             if (--g_attract_timer <= 0) {
-                g_attract_phase = ATTRACT_WIPE_BOARD;
-                g_attract_wipe_frame = 0;
-                g_attract_timer = 9;
+                /* Action 2 demo setup calls 0x89ad -> 0x9789 next_level,
+                   whose 0x1175a board-entry wipes start immediately. */
+                game_start_demo_internal(0);
+                return; /* board-entry wipe blocks remaining ticks */
             }
             break;
         case ATTRACT_WIPE_BOARD:
-            if (g_attract_timer > 1) {
-                g_attract_timer--;
-                g_attract_wipe_frame++;
-            } else {
-                g_attract_timer = 0;
-                game_start_demo_internal(0);
-            }
+            /* Legacy phase no longer entered; retained for enum ABI. */
+            game_start_demo_internal(0);
             break;
         }
     }
 }
-
