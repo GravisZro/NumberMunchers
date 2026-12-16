@@ -65,7 +65,7 @@ static int dir_dc(int d) { return d == 1 ? 1 : (d == 3 ? -1 : 0); }
 static int pick_inner_cell(void);
 static void muncher_move_8bba(int dir);
 static void muncher_munch_8a31(void);
-static void muncher_caught_kill(void);
+static void muncher_idle_9aa1(void);
 
 /* Original pixel speeds 0x5ab4/0x5ab6: 12/10 px per movement update. */
 static int g_speed_x = 12;
@@ -225,6 +225,40 @@ int board_clear_check_a183(void) {
     return 0;
 }
 
+/* 0x7fd4: choose movement direction toward a target cell.  Ties prefer the
+   vertical axis (original strict '>' comparison for horizontal), and when the
+   target is exactly one step away the queued negative (mouse cell) key is
+   consumed via pPopKey. */
+static int muncher_dir_to_cell_7fd4(int target_cell)
+{
+    Entity *m = &g_game.entities[0];
+    int mcell = m->cell;
+    int col_delta = (target_cell % 6) - (mcell % 6);
+    int row_delta = (target_cell / 6) - (mcell / 6);
+    int dir;
+    int row_abs = row_delta;
+    if (row_delta >= 0) {
+        dir = 2;
+    } else {
+        dir = 0;
+        row_abs = -row_delta;
+    }
+    if (col_delta >= 0) {
+        if (col_delta > row_abs) dir = 1;
+    } else {
+        if (-col_delta > row_abs) dir = 3;
+    }
+    int adjacent = target_cell;
+    switch (dir) {
+    case 0: adjacent += 6; break;
+    case 1: adjacent -= 1; break;
+    case 2: adjacent -= 6; break;
+    default: adjacent += 1; break;
+    }
+    if (adjacent == mcell) input_pop(); /* 0x808b pPopKey */
+    return dir;
+}
+
 /* 0x94e6: muncher movement update + post-arrival input check */
 static void muncher_move_update_94e6(void) {
     int arrived = move_entity_871a(0);
@@ -232,12 +266,7 @@ static void muncher_move_update_94e6(void) {
     int key = input_peek();
     if (key == 0 || key == ' ') {
         /* 0x9aa1: return to idle frame 15 waiting for input */
-        Job *mj = job_find(4);
-        if (mj) { mj->arg = 4; mj->event_mask = 1; mj->reload = 1; mj->count = 1; }
-        Entity *m = &g_game.entities[0];
-        m->frame = 15;
-        m->anim_counter = 0;
-        mark_cell_a15d(m->cell);
+        muncher_idle_9aa1();
         return;
     }
     int blocked = 0;
@@ -256,59 +285,41 @@ static void muncher_move_update_94e6(void) {
         if (key < 0) {
             int cell = -key;
             if (cell != mcell) {
-                int dir = 0;
-                /* direction toward cell */
-                int cr = cell_row(cell), cc = cell_col(cell);
-                int mr = cell_row(mcell), mc = cell_col(mcell);
-                int dx = cc - mc, dy = cr - mr;
-                if (dx >= 0 && dx >= (dy < 0 ? -dy : dy)) dir = 1;
-                else if (dx < 0 && -dx >= (dy < 0 ? -dy : dy)) dir = 3;
-                else if (dy < 0) dir = 0;
-                else dir = 2;
+                int dir = muncher_dir_to_cell_7fd4(cell);
                 muncher_move_8bba(dir);
             } else {
-                Job *mj = job_find(4);
-                if (mj) { mj->arg = 4; mj->event_mask = 1; mj->reload = 1; mj->count = 1; }
-                g_game.entities[0].frame = 15;
+                muncher_idle_9aa1();
             }
         } else if (key > 0) {
             key = input_pop();
-            int dir = -1;
+            int dir = 3; /* original 0x9220 defaults unknown keys to left */
             switch (key) {
             case 'I': case 'i': case 'A': case 'a': dir = 0; break;
             case 'K': case 'k': dir = 1; break;
             case 'M': case 'm': case 'Z': case 'z': dir = 2; break;
             case 'J': case 'j': dir = 3; break;
-            default: break;
+            default: dir = 3; break;
             }
-            if (dir >= 0) muncher_move_8bba(dir);
-            else {
-                Job *mj = job_find(4);
-                if (mj) { mj->arg = 4; mj->event_mask = 1; mj->reload = 1; mj->count = 1; }
-                g_game.entities[0].frame = 15;
-            }
+            muncher_move_8bba(dir);
         }
     }
 }
 
 /* 0x947f: muncher idle/input handler */
 static void muncher_input_947f(void) {
+    if (!input_has_key()) return;
     int key = input_peek();
-    if (key == 0) return;
-    if (key < 0) {
+    if (key <= 0) {
+        /* Negative cell key from mouse click (0 is also cell 0 because the
+           original pPushKey stores -0 = 0 as a queued byte). */
         int cell = -key;
         if (cell != g_game.entities[0].cell) {
-            int cr = cell_row(cell), cc = cell_col(cell);
-            int mr = cell_row(g_game.entities[0].cell);
-            int mc = cell_col(g_game.entities[0].cell);
-            int dx = cc - mc, dy = cr - mr;
-            int adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy;
-            int dir;
-            if (adx >= ady) dir = dx >= 0 ? 1 : 3;
-            else dir = dy >= 0 ? 2 : 0;
+            int dir = muncher_dir_to_cell_7fd4(cell);
             muncher_move_8bba(dir);
+            return;
         }
-        return;
+        /* Target cell is the current cell: original falls into 0x94ae,
+           pops the key, and treats it as a munch action. */
     }
     key = input_pop();
     if (key == ' ' || key <= 0) {
@@ -337,7 +348,6 @@ static void muncher_idle_9aa1(void) {
     }
     Entity *m = &g_game.entities[0];
     m->frame = 15;
-    m->anim_counter = 0;
     mark_cell_a15d(m->cell);
 }
 
@@ -380,10 +390,23 @@ static void muncher_move_8bba(int dir) {
 static void set_icon_state_9a3e(int state) {
     if (g_icon_state != state) set_event(6, 1);
     g_icon_state = state;
-    if (state != 2) set_event(6, 1);
-    else if (state == 2) { /* original schedules a 60-tick timer job6 */
-        job_add(6, 4, 0, 2, 60, 60, 0);
+    if (state != 2) {
+        Job *j = job_find(6);
+        if (j) {
+            j->count = 60;
+        } else {
+            job_add(6, 4, 0, 2, 60, 60, 0);
+        }
     }
+}
+void game_icon_update_9a3e(int state) { set_icon_state_9a3e(state); }
+
+/* Original 0x88b2 game-over/attract completion entry.  The demo path is
+   handled by attract_update in C; normal game over proceeds to UI. */
+void game_game_over_88b2(void) {
+    if (game_attract_active()) return;
+    g_game.game_over = 1;
+    g_game.game_over_timer = 90;
 }
 
 /* 0x8a31: munch the cell under the muncher */
@@ -439,26 +462,6 @@ static void add_score_original(void) {
     }
 }
 
-/* Show wrong-answer explanation (matches original style strings) */
-static void set_wrong_message(int value) {
-    char buf[96];
-    if (g_game.mode == 0)
-        snprintf(buf, sizeof(buf), "%d is not a multiple of %d.", value, g_game.target[0]);
-    else if (g_game.mode == 1)
-        snprintf(buf, sizeof(buf), "%d is not a factor of %d.", value, g_game.target[1]);
-    else if (g_game.mode == 2)
-        snprintf(buf, sizeof(buf), "The number \"%d\" is not prime.", value);
-    else if (g_game.mode == 3)
-        snprintf(buf, sizeof(buf), "The expression does not equal %d.", g_game.target[3]);
-    else {
-        const char *rel = g_game.ineq_rel == 0 ? "less than" :
-                          (g_game.ineq_rel == 1 ? "not equal to" : "greater than");
-        snprintf(buf, sizeof(buf), "The expression is not %s %d.", rel, g_game.target[4]);
-    }
-    snprintf(g_game.message, sizeof(g_game.message), "%s", buf);
-    g_game.message_timer = 180;
-}
-
 /* 0x9262: muncher lost a life (wrong answer or troggle) */
 void kill_muncher(int wrong) {
     (void)wrong;
@@ -480,20 +483,7 @@ void kill_muncher(int wrong) {
             mj->count = 1;
             mj->handler = 2;
         }
-    } else {
-        job_remove(4);
-        g_game.game_over = 1;
-        g_game.game_over_timer = 90;
     }
-}
-
-static void muncher_caught_kill(void) {
-    if (g_game.respawn_timer > 0 || g_game.game_over) return;
-    if (g_game.entities[0].cell < 0) return;
-    if (g_game.munch_timer > 0) return;
-    kill_muncher(0);
-    snprintf(g_game.message, sizeof(g_game.message), "Oops! You were eaten by a Troggle!");
-    g_game.message_timer = 150;
 }
 
 /* 0x95e3: respawn muncher at saved spawn cell if no troggle occupies it */
@@ -516,7 +506,6 @@ static void muncher_spawn_95e3(void) {
     m->x = m->tx = cell_x(cell);
     m->y = m->ty = cell_y(cell);
     m->frame = 15;
-    m->anim_counter = 0;
     m->moving = 0;
     mark_cell_a15d(cell);
     input_clear();
@@ -548,7 +537,11 @@ static void munch_completion_93a9(void) {
         if (!g_game.game_over) board_clear_check_a183();
     } else if (val < 0) {
         int dead_cell = g_game.munch_cell;
-        int shown = g_game.munch_result != 0 ? g_game.munch_result : (val < 0 ? -val : val);
+        /* Original modal 0x1056:0x22 derives the displayed value from the
+           munched cell value: -value for numeric modes, -(value+1) for
+           equality/inequality expressions (whose negative value encodes the
+           result as -result-1). */
+        int shown = (g_game.mode >= 3) ? (-val - 1) : -val;
         kill_muncher(1);
         g_msg_modal = 1;
         g_msg_kind = 0;
@@ -562,6 +555,7 @@ static void munch_completion_93a9(void) {
         g_game.message_timer = 0;
         g_game.message[0] = 0;
         set_icon_state_9a3e(3);
+        if (g_game.lives < 0) game_game_over_88b2();
     }
 }
 
@@ -612,27 +606,33 @@ void safe_zone_handler_9937(int idx) {
     Job *j = job_find(12 + idx);
     if (!j) return;
     if (j->arg == 1) {
+        /* Active marker expires: original 0x994d leaves the previous cell
+           number in the job extra and switches the job arg to 2. */
         int cell = j->extra;
         if (cell >= 0 && cell < NCELLS) {
             g_game.safe_zone[cell] = 3; /* one-frame fade marker */
             mark_cell_a15d(cell);
         }
-        j->extra = -1;
-        j->arg = 0;
+        j->arg = 2;
         sound_event(5);
         return;
     }
     int cell = choose_safe_zone_cell_895e();
     g_game.safe_zone[cell] = 1;
+    mark_cell_a15d(cell);
     j->extra = cell;
     j->arg = 1;
-    mark_cell_a15d(cell);
     for (int i = 1; i <= troggle_get_count(); i++) {
         if (!overlap_troggle_cell_8277(cell, i)) continue;
         species_cell_effect_81de(i);
         if (!board_clear_check_a183()) return;
         troggle_leave_92dd(i);
         sound_event(11); /* 0x99fc: safe-zone displacement */
+    }
+    if (g_game.entities[0].cell == cell) {
+        Job *mj = job_find(4);
+        if (mj && mj->arg == 6)
+            muncher_idle_9aa1(); /* 0x9a0f */
     }
     sound_event(4); /* 0x9a2f: Time Out square activates */
 }
@@ -650,23 +650,31 @@ static void start_level_jobs(int start_cell) {
 
     /* Physical job order: safe zones (IDs 12+), player ID 4, Troggles 1..N,
        fixed controllers, then demo ID 7. */
+    int safe_template_extra = 0;
     for (int i = 0; i < g_pending_safe_count; i++) {
         int active = g_pending_safe_active[i];
         int cell = g_pending_safe_cell[i];
-        if (active && cell >= 0 && cell < NCELLS) g_game.safe_zone[cell] = 1;
-        job_add(12 + i, 6, active ? 1 : 0, 2,
+        if (active && cell >= 0 && cell < NCELLS) {
+            g_game.safe_zone[cell] = 1;
+            safe_template_extra = cell;
+        }
+        job_add(12 + i, 6, active ? 1 : 2, 2,
                 g_pending_safe_period[i], g_pending_safe_period[i],
-                active ? cell : -1);
+                safe_template_extra);
     }
 
     Entity *m = &g_game.entities[0];
+    int old_dir = m->dir_mode, old_frame = m->frame;
+    int old_anim = m->anim_counter;
     memset(m, 0, sizeof(*m));
     m->active = 1;
     m->species = 0;
-    m->dir_mode = 2;
+    /* Original 0x8b14 leaves dir/frame/anim untouched across board setup. */
+    m->dir_mode = old_dir;
+    m->frame = old_frame;
+    m->anim_counter = old_anim;
     m->cell = -1;
     m->target_cell = -1;
-    m->frame = -1;
     m->x = m->tx = cell_x(start_cell);
     m->y = m->ty = cell_y(start_cell);
     /* template 0x674 with extra dword modified to spawn cell */
@@ -680,7 +688,7 @@ static void start_level_jobs(int start_cell) {
     troggle_set_count(nt);
     g_game.entity_count = nt + 1;
     for (int i = 0; i < 3; i++)
-        troggle_set_order(i, (i < nt) ? i + 1 : 0);
+        troggle_set_order(i, i + 1);
     for (int i = 1; i <= nt; i++) {
         Entity *t = &g_game.entities[i];
         memset(t, 0, sizeof(*t));
@@ -738,11 +746,15 @@ void next_level(void) {
     g_game.level++;
     if (g_game.diff_index < 11) g_game.diff_index++;
     advance_targets();
-    if (g_game.selected_mode == 5) {
+    int is_demo = game_attract_active();
+    if (g_game.selected_mode == 5 || is_demo) {
         int enabled[5], n = 0;
         for (int i = 0; i < 5; i++) if (cfg_get_byte(0x28 + i)) enabled[n++] = i;
         if (n == 0) g_game.mode = nm_rand(0, 5);
         else g_game.mode = enabled[nm_rand(0, n)];
+        /* Original 0xfa23 stores the demo component into DS:6042 only while
+           the demo flag is set; normal Challenge keeps selected_mode == 5. */
+        if (is_demo) g_game.selected_mode = g_game.mode;
     } else {
         g_game.mode = g_game.selected_mode;
     }
@@ -919,27 +931,9 @@ int game_is_over(void) { return g_game.game_over && g_game.game_over_timer <= 0;
 void game_cleanup(void) {}
 
 void game_board_tick(void) {
+    /* Original main loop gameplay tick is exactly one pDoJobs pass; all
+       movement/contact checks live in the original job handlers. */
     scheduler_tick();
-    /* Continuous muncher/troggle contact check: prevents walking through a
-       troggle while preserving the original chomp animation/timer. */
-    if (g_game.game_over || g_level_clear_pending) return;
-    if (game_attract_active() && game_attract_phase() != ATTRACT_BOARD) return;
-    Entity *m = &g_game.entities[0];
-    Job *mj = job_find(4);
-    if (m->cell >= 0 && mj && !g_game.safe_zone[m->cell] &&
-        (mj->arg == 3 || mj->arg == 4 || mj->arg == 6)) {
-        for (int i = 1; i <= troggle_get_count(); i++) {
-            Entity *t = &g_game.entities[i];
-            if (!t->active) continue;
-            if (!overlap_troggle_cell_8277(m->cell, i)) continue;
-            if (mj->arg == 3 || mj->arg == 4) mj->arg = 6;
-            Job *tj = job_find(i);
-            if (tj && (tj->arg == 4 || tj->arg == 6)) {
-                troggle_caught_8db6(i);
-            }
-            break;
-        }
-    }
 }
 
 void game_update(int ticks) {
@@ -1102,7 +1096,7 @@ void game_mouse_click(int x, int y) {
         int cell = row * 6 + col;
         if (cell < 0 || cell >= NCELLS) return;
         int kw = -cell;
-        if (kw != 0) input_push(kw);
+        input_push(kw);
     }
 }
 

@@ -6,6 +6,7 @@ void troggle_set_count(int count);
 int  troggle_get_count(void);
 void troggle_set_order(int slot, int id);
 int  troggle_get_order(int slot);
+int  troggle_get_saved_cell(int idx);
 
 void species_cell_effect_81de(int idx);
 void troggle_ai_8099(int idx);

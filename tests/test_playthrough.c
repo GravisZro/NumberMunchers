@@ -64,6 +64,7 @@
 
 static OrigVm *g_vm;
 static const char *g_exe;
+static int g_cfg_variant;
 static int g_checks, g_failures;
 static const char *g_case = "init";
 
@@ -101,6 +102,30 @@ static uint32_t orig_rng_state(void)
 {
     return (uint32_t)rd16_ds(DS_RAND_LO) |
            ((uint32_t)rd16_ds(DS_RAND_HI) << 16);
+}
+
+static void apply_cfg_variant(int variant)
+{
+    cfg_set_defaults();
+    if (variant == 0) return;
+    /* Alternate preset with larger ranges, sequence mode, and enabled ops. */
+    int d = (variant == 1) ? 10 : 5;
+    cfg_set_word(0x26, d);
+    for (int r = 0; r < 6; r++) {
+        const ContentRow *cr = &nm_difficulty[d][r];
+        cfg_set_byte(0x28 + r, cr->use);
+        if (r < 5) {
+            cfg_set_word(0x34 + r * 2, cr->low);
+            cfg_set_word(0x3e + r * 2, cr->high);
+            cfg_set_byte(0x2e + r, cr->seq);
+        }
+        if (r == 0) cfg_set_word(0x48, cr->other);
+        else if (r == 3 || r == 4) {
+            int base = (r == 3) ? 0x4a : 0x4e;
+            for (int k = 0; k < 4; k++)
+                cfg_set_byte(base + k, (cr->other >> k) & 1);
+        }
+    }
 }
 
 /* ---------------- original VM harness setup ---------------- */
@@ -500,6 +525,18 @@ static int compare_state(int frame, int verbose)
         FAILF("score C=%u O=%u", g_game.score, org_score);
     if (g_game.lives != rds16_ds(DS_LIVES))
         FAILF("lives C=%d O=%d", g_game.lives, rds16_ds(DS_LIVES));
+    if (g_game.selected_mode != rds16_ds(DS_SELECTED_MODE))
+        FAILF("selected_mode C=%d O=%d", g_game.selected_mode,
+              rds16_ds(DS_SELECTED_MODE));
+    if (g_game.munch_value != rds16_ds(0x59b4u))
+        FAILF("munch_value C=%d O=%d", g_game.munch_value,
+              rds16_ds(0x59b4u));
+    for (int i = 1; i <= MAX_TROGGLES; i++) {
+        int os = rds16_ds((uint16_t)(0x64eu + (i - 1) * 2));
+        if (troggle_get_saved_cell(i) != os)
+            FAILF("saved_cell[%d] C=%d O=%d", i,
+                  troggle_get_saved_cell(i), os);
+    }
 
     GameRenderState st;
     game_get_render_state(&st);
@@ -555,6 +592,18 @@ static int compare_state(int frame, int verbose)
                 break;
             }
         }
+        if (g_game.mode >= 3) {
+            int oa = rds16_ds((uint16_t)(0x5f8cu + c * 2));
+            int ob = rds16_ds((uint16_t)(0x5fc8u + c * 2));
+            int oop = rds16_ds((uint16_t)(0x6044u + c * 2));
+            if (g_game.cell_a[c] != oa || g_game.cell_b[c] != ob ||
+                g_game.cell_op[c] != oop) {
+                FAILF("cell[%d] expr C=%d,%d,%d O=%d,%d,%d", c,
+                      g_game.cell_a[c], g_game.cell_b[c], g_game.cell_op[c],
+                      oa, ob, oop);
+                break;
+            }
+        }
     }
 
     int nt = rds16_ds(DS_TROG_COUNT);
@@ -591,10 +640,39 @@ static int compare_state(int frame, int verbose)
             break;
         }
     }
-    for (int i = 0; i < nt && i < 3; i++) {
+    for (int i = 0; i < 3; i++) {
         int oc = rds16_ds((uint16_t)(DS_TROG_ORDER + i * 2));
         if (troggle_get_order(i) != oc) {
             FAILF("troggle order[%d] C=%d O=%d", i, troggle_get_order(i), oc);
+            break;
+        }
+    }
+    /* Compare gameplay scheduler jobs by id (job 100 is the original screen
+       action dispatcher, represented explicitly in the C game flow). */
+    for (int qi = 0; qi < NM_JOB_COUNT; qi++) {
+        uint8_t jb[20];
+        orig_vm_ds_read(g_vm, (uint16_t)(0x2c16u + qi * 20), jb, 20);
+        int oid = jb[0] | (jb[1] << 8);
+        if (oid == 0xffff || oid == 100) continue;
+        if (oid >= 8 && oid <= 11) continue; /* original render jobs */
+        Job *cj = job_find(oid);
+        if (!cj) {
+            FAILF("job id=%d missing in C", oid);
+            break;
+        }
+        int oact = jb[2] | (jb[3] << 8);
+        int oarg = jb[4] | (jb[5] << 8);
+        int omask = jb[6] | (jb[7] << 8);
+        int orel = jb[8] | (jb[9] << 8);
+        int ocnt = jb[12] | (jb[13] << 8);
+        int oex = (int16_t)(jb[16] | (jb[17] << 8));
+        if (cj->handler != oact || cj->arg != oarg ||
+            cj->event_mask != omask || cj->reload != orel ||
+            cj->count != ocnt || cj->extra != oex) {
+            FAILF("job id=%d C h=%d arg=%d mask=%d rel=%d cnt=%d ex=%d "
+                  "O h=%d arg=%d mask=%d rel=%d cnt=%d ex=%d",
+                  oid, cj->handler, cj->arg, cj->event_mask, cj->reload,
+                  cj->count, cj->extra, oact, oarg, omask, orel, ocnt, oex);
             break;
         }
     }
@@ -718,16 +796,65 @@ static int choose_autoplayer_key(int cell)
     return choose_move_key(cell, target);
 }
 
+static int choose_click_cell(int cell)
+{
+    int val = rds16_ds((uint16_t)(DS_CELL_VALUES + cell * 2));
+    if (val > 0) return cell;
+    int dist[NCELLS], q[NCELLS], head = 0, tail = 0;
+    for (int i = 0; i < NCELLS; i++) dist[i] = -1;
+    dist[cell] = 0;
+    q[tail++] = cell;
+    while (head < tail) {
+        int c = q[head++];
+        int v = rds16_ds((uint16_t)(DS_CELL_VALUES + c * 2));
+        if (v > 0) return c;
+        int r = c / 6, col = c % 6;
+        static const int dr[4] = { -1, 0, 1, 0 };
+        static const int dc[4] = { 0, 1, 0, -1 };
+        for (int d = 0; d < 4; d++) {
+            int nr = r + dr[d], nc = col + dc[d];
+            if (nr < 0 || nr >= 5 || nc < 0 || nc >= 6) continue;
+            int n = nr * 6 + nc;
+            if (dist[n] != -1) continue;
+            dist[n] = dist[c] + 1;
+            q[tail++] = n;
+        }
+    }
+    return -1;
+}
+
+/* Mouse click equivalent of original 0x137d6: map cell center to the negative
+   cell key and push it into both engines. */
+static void send_mouse_click(int cell)
+{
+    uint16_t k = (uint16_t)(-(int16_t)cell);
+    if (orig_vm_call(g_vm, 0x1652u, 0x022eu, &k, 1, NULL, NULL) != 0) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] original mouse key push failed\n", g_case);
+        exit(1);
+    }
+    int x = nm_cell_bounds[cell][1] + 24;
+    int y = nm_cell_bounds[cell][0] + 15;
+    game_mouse_click(x, y);
+}
+
 /* Run one scenario: mode, seed, clear at least two boards then let the third
    board run long enough to observe troggle spawning/movement. */
 static void run_playthrough(int mode, uint32_t seed, int target_level,
-                            int idle_frames_after_target)
+                            int idle_frames_after_target, int use_mouse,
+                            int variant)
 {
     char name[64];
-    snprintf(name, sizeof(name), "playthrough_mode%d", mode);
+    if (use_mouse)
+        snprintf(name, sizeof(name), "playthrough_mode%d_mouse", mode);
+    else if (variant)
+        snprintf(name, sizeof(name), "playthrough_mode%d_v%d", mode, variant);
+    else
+        snprintf(name, sizeof(name), "playthrough_mode%d", mode);
     g_case = name;
 
-    cfg_set_defaults();
+    g_cfg_variant = variant;
+    apply_cfg_variant(variant);
     g_speed_detected = 1;
     g_speed_x = 12;
     g_speed_y = 10;
@@ -741,6 +868,7 @@ static void run_playthrough(int mode, uint32_t seed, int target_level,
     int input_frames = 0, frames_after = 0;
     int level_reached_frame = -1;
     int saw_troggle = 0;
+    int target_start_score = 0, target_munched = 0;
     int max_frames = 12000;
 
     compare_palette();
@@ -760,17 +888,52 @@ static void run_playthrough(int mode, uint32_t seed, int target_level,
         orig_vm_write16(g_vm, 0x3e5, (uint16_t)(orig_ticks >> 16));
 
         /* Decide and deliver identical key inputs before stepping. */
-        if (rds16_ds(DS_LEVEL) < target_level && !g_level_clear_pending) {
-            if (orig_muncher_idle() && input_peek() == 0) {
+        int orig_level = rds16_ds(DS_LEVEL);
+        if (orig_level < target_level) {
+            if (!g_level_clear_pending && orig_muncher_idle() &&
+                input_peek() == 0) {
                 int cell = rds16_ds(DS_ENTITIES + EO_CELL);
-                int key = choose_autoplayer_key(cell);
-                if (key) { send_key(key); input_frames++; }
+                if (use_mouse) {
+                    int target = choose_click_cell(cell);
+                    if (target >= 0) {
+                        send_mouse_click(target);
+                        input_frames++;
+                    }
+                } else {
+                    int key = choose_autoplayer_key(cell);
+                    if (key) { send_key(key); input_frames++; }
+                }
             }
         } else {
-            if (level_reached_frame < 0) level_reached_frame = frame;
+            if (level_reached_frame < 0) {
+                level_reached_frame = frame;
+                target_start_score = (int)g_game.score;
+                target_munched = 0;
+            }
+            /* On the target board munch one correct cell, then stop sending
+               input so the HUD icon timer / troggle spawn path is exercised. */
+            if (target_munched < 1 && !g_level_clear_pending &&
+                orig_muncher_idle() && input_peek() == 0) {
+                if (g_game.score > (uint32_t)target_start_score)
+                    target_munched = 1;
+                else {
+                    int cell = rds16_ds(DS_ENTITIES + EO_CELL);
+                    if (use_mouse) {
+                        int target = choose_click_cell(cell);
+                        if (target >= 0) {
+                            send_mouse_click(target);
+                            input_frames++;
+                        }
+                    } else {
+                        int key = choose_autoplayer_key(cell);
+                        if (key) { send_key(key); input_frames++; }
+                    }
+                }
+            } else if (g_game.score > (uint32_t)target_start_score) {
+                target_munched = 1;
+            }
             frames_after++;
-            /* Stop once a troggle is actually on the board and has been
-               observed moving for a short while. */
+            /* Stop once a troggle is actually on the board. */
             int nt = rds16_ds(DS_TROG_COUNT);
             for (int i = 1; i <= nt && i <= MAX_TROGGLES; i++) {
                 int c = rds16_ds((uint16_t)(DS_ENTITIES + i * ENT_STRIDE +
@@ -793,7 +956,7 @@ static void run_playthrough(int mode, uint32_t seed, int target_level,
         ref_draw_board(&ref);
         if (compare_state(frame, 1)) break;
         if (compare_pixels(&ref, frame)) break;
-        if ((frame % 200) == 0) compare_palette();
+        compare_palette();
         if (g_failures) break;
     }
 
@@ -813,7 +976,12 @@ int main(int argc, char **argv)
     /* Deterministic multi-level playthroughs covering every board mode and
        Challenge mode selection. */
     for (int mode = 0; mode <= 5; mode++)
-        run_playthrough(mode, 0x12345u + (uint32_t)mode * 0x1111u, 3, 1400);
+        run_playthrough(mode, 0x12345u + (uint32_t)mode * 0x1111u, 3, 1400,
+                        0, 0);
+    run_playthrough(3, 0x77777u, 3, 1400, 1, 0);
+    for (int mode = 0; mode <= 4; mode++)
+        run_playthrough(mode, 0x22222u + (uint32_t)mode * 0x2223u, 3, 1400,
+                        0, 1);
 
     if (g_failures) {
         fprintf(stderr, "%d/%d checks failed\n", g_failures, g_checks);

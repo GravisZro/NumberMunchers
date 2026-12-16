@@ -30,6 +30,8 @@ int input_peek(void) {
     return g_input_queue[g_q_head];
 }
 
+int input_has_key(void) { return g_q_count != 0; }
+
 int input_pop(void) {
     if (g_q_count == 0) return 0;
     int k = g_input_queue[g_q_head];

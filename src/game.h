@@ -62,6 +62,8 @@ int  board_clear_check_a183(void);
 void kill_muncher(int wrong);
 void game_set_hide_level(int v);
 void game_set_icon_state(int v);
+void game_icon_update_9a3e(int state);
+void game_game_over_88b2(void);
 void muncher_handler_944d(void);
 void safe_zone_handler_9937(int idx);
 void game_set_eaten_modal(int species, int excl);

@@ -24,6 +24,9 @@ void troggle_set_order(int slot, int id) {
 int troggle_get_order(int slot) {
     return (slot >= 0 && slot < 3) ? g_troggle_order[slot] : 0;
 }
+int troggle_get_saved_cell(int idx) {
+    return (idx >= 1 && idx <= 3) ? g_saved_cell[idx - 1] : 0;
+}
 
 /* 0x9893: move troggle id to end of draw order */
 static void troggle_reorder(int id) {
@@ -285,6 +288,8 @@ static void troggle_death_anim_9d41(int idx) {
         kill_muncher(0);
         sound_event(10); /* 0x9dd4: player-bite terminal removes Muncher */
         game_set_eaten_modal(sp, nm_rand(0, 5));
+        game_icon_update_9a3e(3);
+        if (g_game.lives < 0) game_game_over_88b2();
     } else {
         for (int i = 1; i <= g_troggle_count; i++) {
             if (i == idx) continue;

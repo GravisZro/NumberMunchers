@@ -392,3 +392,23 @@ inequality decoy result generation uses the full 6-entry wrong delta table
 (`0x1238`, including 0); Challenge mode selection occurs after target
 advancement; and `0x871a` arrival reproduces the original unchecked
 `cell == -1` flag clear at `DS:0x5a3b` (high byte of cell 29's value).
+
+Additional 1:1 corrections from expanded playback comparison: HUD icon state
+`0x9a3e` starts/resets the 60-tick job-6 timer only when state != 2 and does not
+re-add the redraw event itself; safe-zone job args use original 1=active /
+2=inactive values, retain the prior extra cell number, and activation checks
+for an idle muncher on the newly safe cell; muncher idle/spawn preserve the
+original animation counter/dir fields; mouse negative-cell movement implements
+`0x7fd4` tie-breaking and consumes the queued negative key when adjacent (cell
+0 included as queued zero), and mouse arrival mapping defaults unknown keys to
+left like `0x9220`; the non-original continuous collision check in
+`game_board_tick` was removed (contact stays in original job handlers);
+wrong-answer modal displayed values derive from `-value` / `-(value+1)` as in
+`0x1056:0x22`; `kill_muncher` leaves job 4 alone when lives go negative and
+eaten/wrong paths run the post-modal icon update and game-over entry; demo
+component selection writes back `selected_mode` only in demo mode; and muncher
+deployment preserves the original `0x871a` arrival side effect.  The
+playthrough test now also compares expression operand/op arrays, saved cells,
+selected mode, munch value, all three troggle order slots, and gameplay job
+slots/reload/count/extra fields, and adds a mouse-input scenario plus
+difficulty-preset/sequence-mode scenarios (38,568 pixel/state checks).
