@@ -57,6 +57,8 @@
 #define SCRATCH_MODAL_EATEN  0x7006u
 #define SCRATCH_GAME_OVER    0x7008u
 #define SCRATCH_WAIT_ACTION6 0x700au
+#define SCRATCH_FACTOR_BUF1  0x7800u
+#define SCRATCH_FACTOR_BUF2  0x7840u
 
 #define ENT_STRIDE 22u
 #define EO_SPECIES 0x00u
@@ -153,6 +155,42 @@ static void patch_boardsetup_flags(void)
     orig_vm_write(g_vm, 0x115b0u + 0x1aa, stub, sizeof(stub));
 }
 
+/* The original 0x10b8b factor chooser uses Turbo C's x87 emulator INT 37h to
+   compute floor(sqrt(n)); Unicorn has no emulated FPU interrupt vector.  Patch
+   only that sqrt computation with an equivalent 16-bit integer square root so
+   the rest of the original factor selection and RNG path executes verbatim. */
+static void patch_factor_sqrt_stub(void)
+{
+    static const uint8_t stub[] = {
+        0x8b, 0x46, 0x06,       /* mov ax,[bp+6]      ; n */
+        0x31, 0xdb,             /* xor bx,bx */
+        0x43,                   /* inc bx             ; root++ */
+        0x89, 0xd8,             /* mov ax,bx */
+        0xf7, 0xe3,             /* mul bx             ; dx:ax=root*root */
+        0x85, 0xd2,             /* test dx,dx */
+        0x75, 0x05,             /* jnz done */
+        0x3b, 0x46, 0x06,       /* cmp ax,[bp+6] */
+        0x76, 0xf2,             /* jbe loop */
+        0x4b,                   /* dec bx */
+        0x89, 0xd8,             /* mov ax,bx          ; floor(sqrt(n)) */
+        0xe9, 0x0c, 0x00        /* jmp 0x1056:0x6d3 (0x10c33) */
+    };
+    orig_vm_write(g_vm, 0x10c0eu, stub, sizeof(stub));
+}
+
+static void prepare_original_prime_factor(int shown)
+{
+    uint16_t args[5] = {
+        (uint16_t)shown, (uint16_t)SCRATCH_FACTOR_BUF1, 0x2734u,
+        (uint16_t)SCRATCH_FACTOR_BUF2, 0x2734u
+    };
+    if (orig_vm_call(g_vm, 0x1056u, 0x062bu, args, 5, NULL, NULL) != 0) {
+        g_failures++;
+        fprintf(stderr, "FAIL [%s] original prime factor chooser failed\n",
+                g_case);
+    }
+}
+
 static void setup_original_vm_action(int mode, uint32_t seed, int action)
 {
     g_vm = orig_vm_open(g_exe);
@@ -160,6 +198,8 @@ static void setup_original_vm_action(int mode, uint32_t seed, int action)
         fprintf(stderr, "Unable to load original executable: %s\n", g_exe);
         exit(2);
     }
+
+    patch_factor_sqrt_stub();
 
     /* Sound / UI side-effect call boundaries. */
     orig_vm_patch_retf(g_vm, 0x10d2u, 0x0000u); /* sound stop */
@@ -510,7 +550,19 @@ static void ref_draw_modal(RefFb *fb)
         int shown = -val;
         snprintf(line, sizeof(line), "The number \"%d\" is not prime.",
                  shown);
-        ref_text8_centered_164(fb, base + 5, line, white);
+        if (shown == 1) {
+            ref_text8_centered_164(fb, base + 5, line, white);
+        } else {
+            ref_text8_centered_164(fb, base, line, white);
+            char f1[48], f2[48], ex[160];
+            memset(f1, 0, sizeof(f1)); memset(f2, 0, sizeof(f2));
+            orig_vm_ds_read(g_vm, (uint16_t)SCRATCH_FACTOR_BUF1, f1, 40);
+            orig_vm_ds_read(g_vm, (uint16_t)SCRATCH_FACTOR_BUF2, f2, 40);
+            f1[40] = f2[40] = 0;
+            snprintf(ex, sizeof(ex), "Example: %s%c%s=%d",
+                     f1, 0x06, f2, shown);
+            ref_text8_centered_164(fb, base + 10, ex, white);
+        }
     }
     ref_text8_centered_164(fb, base + 20,
                            "Press SPACE BAR to continue", white);
@@ -1247,6 +1299,7 @@ static void run_wrong_modal_flow(int mode, uint32_t seed)
     int modal_count = 0;
     int hold = 0;
     int modal_active = 0;
+    int factor_prepared = 0;
     int max_frames = 12000;
 
     flow_render_compare(&ref, 0);
@@ -1262,6 +1315,7 @@ static void run_wrong_modal_flow(int mode, uint32_t seed)
                 orig_vm_ds_write8(g_vm, SCRATCH_MODAL_EATEN, 0);
                 modal_active = 0;
                 hold = 0;
+                factor_prepared = 0;
             }
             continue;
         }
@@ -1285,6 +1339,12 @@ static void run_wrong_modal_flow(int mode, uint32_t seed)
             break;
         }
         game_update(1);
+        if (mode == 2 && game_msg_modal_active() && !modal_active &&
+            !factor_prepared) {
+            int shown = -rds16_ds(0x59b4u);
+            if (shown != 1) prepare_original_prime_factor(shown);
+            factor_prepared = 1;
+        }
         flow_render_compare(&ref, frame);
         if (g_failures) break;
         if (game_msg_modal_active()) {
@@ -1455,6 +1515,82 @@ static void run_demo_flow(void)
     g_vm = NULL;
 }
 
+/* Verify C factor_example_10b8b against the original 0x10b8b chooser,
+   including odd composites (random divisor selection/RNG consumption) and
+   the exact divisor-pair output strings. */
+static int is_composite_for_test(int n)
+{
+    if (n == 1) return 1;
+    if (n < 4) return 0;
+    for (int d = 2; d * d <= n; d++)
+        if (n % d == 0) return 1;
+    return 0;
+}
+
+static void test_factor_example_oracle(void)
+{
+    g_case = "factor_example_oracle";
+    g_vm = orig_vm_open(g_exe);
+    if (!g_vm) {
+        fprintf(stderr, "Unable to load original executable: %s\n", g_exe);
+        exit(2);
+    }
+    patch_factor_sqrt_stub();
+    static const uint32_t seeds[] = {
+        1u, 0x00012345u, 0x0000beefu, 0x00005a5au
+    };
+    int cases = 0;
+    for (int n = 1; n <= 199; n++) {
+        if (!is_composite_for_test(n)) continue;
+        for (int si = 0; si < 4; si++) {
+            uint32_t seed = seeds[si];
+            orig_vm_ds_write16(g_vm, DS_RAND_LO, (uint16_t)(seed & 0xffff));
+            orig_vm_ds_write16(g_vm, DS_RAND_HI, (uint16_t)(seed >> 16));
+            uint8_t zero[0x120];
+            memset(zero, 0, sizeof(zero));
+            orig_vm_ds_write(g_vm, SCRATCH_FACTOR_BUF1, zero, 0x40);
+            orig_vm_ds_write(g_vm, SCRATCH_FACTOR_BUF2, zero, 0x40);
+            uint16_t args[5] = {
+                (uint16_t)n, (uint16_t)SCRATCH_FACTOR_BUF1, 0x2734u,
+                (uint16_t)SCRATCH_FACTOR_BUF2, 0x2734u
+            };
+            if (orig_vm_call(g_vm, 0x1056u, 0x062bu, args, 5,
+                             NULL, NULL) != 0) {
+                g_failures++;
+                fprintf(stderr, "FAIL [%s] original call failed n=%d\n",
+                        g_case, n);
+                continue;
+            }
+            char b1[48], b2[48];
+            memset(b1, 0, sizeof(b1)); memset(b2, 0, sizeof(b2));
+            orig_vm_ds_read(g_vm, (uint16_t)SCRATCH_FACTOR_BUF1, b1, 40);
+            orig_vm_ds_read(g_vm, (uint16_t)SCRATCH_FACTOR_BUF2, b2, 40);
+            uint32_t org_rng = orig_rng_state();
+            nm_seed_rng(seed);
+            int c1 = 0, c2 = 0;
+            factor_example_10b8b(n, &c1, &c2);
+            g_checks += 3;
+            if (c1 != atoi(b1) || c2 != atoi(b2)) {
+                g_failures++;
+                fprintf(stderr,
+                        "FAIL [%s] n=%d seed=%08x factors C=%d/%d O=%s/%s\n",
+                        g_case, n, seed, c1, c2, b1, b2);
+            }
+            if (nm_rng_get_state() != org_rng) {
+                g_failures++;
+                fprintf(stderr,
+                        "FAIL [%s] n=%d seed=%08x rng C=%08x O=%08x\n",
+                        g_case, n, seed, nm_rng_get_state(), org_rng);
+            }
+            cases++;
+        }
+    }
+    printf("%s: %d composite/seed cases matched original\n",
+           g_case, cases);
+    orig_vm_close(g_vm);
+    g_vm = NULL;
+}
+
 int main(int argc, char **argv)
 {
     g_exe = (argc > 1) ? argv[1] : NM_ORIGINAL_EXE;
@@ -1470,10 +1606,12 @@ int main(int argc, char **argv)
                         0, 1);
     run_wrong_modal_flow(0, 0x12345u);
     run_wrong_modal_flow(1, 0x12345u + 0x101u);
+    run_wrong_modal_flow(2, 0x12345u + 0x202u);
     run_wrong_modal_flow(3, 0x12345u + 0x303u);
     run_wrong_modal_flow(4, 0x12345u + 0x404u);
     run_eaten_modal_flow();
     run_demo_flow();
+    test_factor_example_oracle();
 
     if (g_failures) {
         fprintf(stderr, "%d/%d checks failed\n", g_failures, g_checks);

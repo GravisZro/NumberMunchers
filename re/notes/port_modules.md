@@ -469,3 +469,16 @@ frame pixel-for-pixel against the C engine for both orientations, six speeds
 integration checks for both board-entry wipe phases, palette timing, the
 cutscene cyan/white wipe frame counts, 31-update 15-tick hold, white palette
 setup and transition to scene play.
+
+Prime-number wrong-answer modals are now covered end-to-end as well.  The
+original factor-example string (`0x107f9..0x1085a`) is
+`Example: <f1><0x06><f2>=<value>` where `0x06` is the original multiplication
+glyph and there are no spaces around `0x06` or `=`; the C modal now matches
+this layout (previously it rendered `"Example: %d x %d = %d"`).  The
+playthrough flow now runs mode 2 through four wrong answers/game-over, and
+`test_factor_example_oracle` compares `factor_example_10b8b` with original
+`0x10b8b` for every composite value 1..199 across four RNG seeds (612 cases),
+including odd composites using a patched integer-sqrt stub in place of the
+Turbo C x87-emulator `INT 37h` block, verifying both divisor output strings
+and RNG consumption.
+

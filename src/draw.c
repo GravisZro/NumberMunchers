@@ -301,8 +301,10 @@ static void draw_game_modal(uint8_t white) {
                 g_msg_factor_ready = 1;
             }
             char ex[128];
-            snprintf(ex, sizeof(ex), "Example: %d x %d = %d",
-                     g_msg_factor_a, g_msg_factor_b, value);
+            /* 0x107f9..0x1085a concatenates "Example: ", factor 1, the
+               original multiplication glyph 0x06, factor 2, '=', value. */
+            snprintf(ex, sizeof(ex), "Example: %d%c%d=%d",
+                     g_msg_factor_a, 0x06, g_msg_factor_b, value);
             draw_center_164(base + 10, ex, white);
         }
     } else {
