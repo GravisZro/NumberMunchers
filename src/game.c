@@ -984,9 +984,8 @@ void game_start(int mode) {
     init_targets();
     /* Challenge selection happens once in next_level (0xfad9). */
     next_level();
-    /* Original game-screen palette setup */
-    const NmPcx *menu = nm_get_pcx(0x1779);
-    if (menu) memcpy(g_pal, menu->palette, 768);
+    /* Original game screen setup does not load a palette; board inherits the
+       previous screen palette and sets DAC entry 0 to dark blue. */
 }
 
 int game_is_over(void) { return g_game.game_over && g_game.game_over_timer <= 0; }

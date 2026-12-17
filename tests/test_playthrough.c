@@ -151,6 +151,15 @@ static void apply_cfg_variant(int variant)
     }
 }
 
+/* Entering gameplay from the main menu path inherits the menu PCX palette;
+   the board changes only DAC entry 0.  These logic-oracle scenarios start
+   directly at game_start, so seed that preceding-screen palette first. */
+static void seed_menu_palette(void)
+{
+    const NmPcx *menu = nm_get_pcx(0x1779);
+    if (menu) memcpy(g_pal, menu->palette, 768);
+}
+
 /* ---------------- original VM harness setup ---------------- */
 
 static void patch_boardsetup_flags(void)
@@ -1121,6 +1130,7 @@ static void run_playthrough(int mode, uint32_t seed, int target_level,
     g_speed_y = 10;
     nm_seed_rng(seed);
     setup_original_vm(mode, seed);
+    seed_menu_palette();
     game_start(mode);
     flow_cancel_entry_wipe();
 
@@ -1308,6 +1318,7 @@ static void run_wrong_modal_flow(int mode, uint32_t seed)
     g_speed_y = 10;
     nm_seed_rng(seed);
     setup_original_vm(mode, seed);
+    seed_menu_palette();
     game_start(mode);
     flow_cancel_entry_wipe();
 
@@ -1399,6 +1410,7 @@ static void run_eaten_modal_flow(void)
     uint32_t seed = 0x12345u;
     nm_seed_rng(seed);
     setup_original_vm(0, seed);
+    seed_menu_palette();
     game_start(0);
     flow_cancel_entry_wipe();
 
@@ -1489,6 +1501,7 @@ static void run_demo_flow(void)
     uint32_t seed = 0x5555u;
     nm_seed_rng(seed);
     setup_original_vm_action(0, seed, 2);
+    seed_menu_palette();
     game_start_demo();
     flow_cancel_entry_wipe();
 

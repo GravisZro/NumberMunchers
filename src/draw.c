@@ -342,11 +342,8 @@ static void draw_game_modal(uint8_t white) {
 static void game_draw_board_scene(int attract, int entry_wipe_stage) {
     GameRenderState st;
     game_get_render_state(&st);
-    const NmPcx *menu = nm_get_pcx(0x1779);
-    if (menu) memcpy(g_pal, menu->palette, 768);
-    /* During the first board-entry wipe (0x1175a) the original still uses
-       the previous screen palette (entry 0 black); DAC entry 0 becomes dark
-       blue between the cyan edge-in wipe and the dark-blue centre-out wipe. */
+    /* 0x115b6 does not reload a palette: the board inherits the preceding
+       screen's PCX palette; only DAC entry 0 is changed to dark blue. */
     if (entry_wipe_stage != 1) {
         g_pal[0] = 0; g_pal[1] = 0; g_pal[2] = 121;
     }

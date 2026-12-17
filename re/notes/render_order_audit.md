@@ -87,6 +87,5 @@ scene compositor, cutscene transitions, and UI title/Hall/Info layers.
   scene frames match the oracle.
 * Scene opcode `0xfe` per-thread callback remains unimplemented (no shipped
   SCPT uses it).
-* Game-entry final palette still resets to the menu palette in the C immediate
-  renderer; original inherits the preceding screen's palette except DAC entry
-  0 (only entry 252 differs among shipped PCX resources).
+* Board/screen palette inheritance now matches the original PCX-load sequence
+  (non-PCX screens keep the preceding palette; board changes only DAC entry 0).

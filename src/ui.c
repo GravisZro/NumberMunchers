@@ -315,6 +315,12 @@ static void build_mode_list(void) {
 }
 
 void ui_init(void) {
+    /* Startup baseline palette (menu PCX); version/title/menu/hall screens
+       load their own PCX palettes when drawn, and non-PCX screens inherit. */
+    {
+        const NmPcx *menu = nm_get_pcx(0x1779);
+        if (menu) memcpy(g_pal, menu->palette, 768);
+    }
     g_joy_btn0_armed = 1;
     g_joy_btn0_hold = 0;
     g_joy_btn1_armed = 1;
