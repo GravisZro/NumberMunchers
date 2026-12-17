@@ -92,7 +92,8 @@ port:
 - **UI**: Set Content working copy with Enter accept/save, Escape revert, full
   Modify Range and max-multiplier numeric dialogs, operation-mask editor, F1
   help pages, text-box flag `0x20`; Hall-of-Fame new-entry highlight and
-  `wait_space` handling; config save-failure dialog; startup CPU-speed
+  `wait_space` handling; original `0x07a9:1` config save-failure window
+  (pixel-oracle verified); startup CPU-speed
   detection path (12/10 vs 8/6 px); removed non-original `L` key alias.
 
 Platform-library replacements remain intentional: DOS copy-protection/disk/EMS

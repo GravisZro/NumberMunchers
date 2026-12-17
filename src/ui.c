@@ -241,6 +241,26 @@ static void draw_text_box(int flags, int top, uint8_t fg, uint8_t bg,
     }
 }
 
+/* 0x07a9:1 configuration write-error window: 60,65-260,135 bar3d with solid
+   black fill and current drawing color (3) outline, then the five original
+   text lines drawn at x=68 with bottom baselines 80/90/100/115/125. */
+static void draw_save_error_dialog(void) {
+    gfx_fill_rect(60, 65, 260, 135, 0);
+    gfx_rect(60, 65, 260, 135, 3);
+    static const char *lines[5] = {
+        "Configuration file",
+        "cannot be written, it",
+        "is write protected",
+        "",
+        "    Press any key."
+    };
+    static const int ys[5] = { 72, 82, 92, 107, 117 };
+    for (int i = 0; i < 5; i++) {
+        if (lines[i][0])
+            gfx_draw_text(68, ys[i], lines[i], 3, 8);
+    }
+}
+
 /* Draw numbered list item text and selection outline box (matches 0xd730 and
    0xdcc3 visual output). Returns width of the item string (excluding prefix). */
 static int draw_list_item(int x, int y, const char *item, int index,
@@ -1297,10 +1317,7 @@ void ui_draw(void) {
            starts from its saved previous-screen snapshot. */
         gfx_transition_apply();
         g_last_draw_state = g_state;
-        if (g_cfg_save_error) {
-            draw_text_box(0x40, 70, 3, 0, 3,
-                "Configuration file error.\n\nCould not save nm.cfg.\n\nPress a key.");
-        }
+        if (g_cfg_save_error) draw_save_error_dialog();
         return;
     }
     switch (g_state) {
@@ -1325,10 +1342,7 @@ void ui_draw(void) {
     case ST_PLAY_AGAIN: draw_play_again(); break;
     }
     if (gfx_transition_active()) gfx_transition_apply();
-    if (g_cfg_save_error) {
-        draw_text_box(0x40, 70, 3, 0, 3,
-            "Configuration file error.\n\nCould not save nm.cfg.\n\nPress a key.");
-    }
+    if (g_cfg_save_error) draw_save_error_dialog();
     g_last_draw_state = g_state;
 }
 

@@ -797,3 +797,10 @@ Closed the remaining library/input/timing gaps:
 
 UI pixel-oracle coverage remains 69 original-vs-C screens; UI white-box tests
 are 584 checks; effects oracle is 16,164 checks.
+
+* **Configuration write-error dialog**: replaced the simplified overlay with
+  the original `0x07a9:1` window: black solid-fill `bar3d` rectangle
+  `(60,65)-(260,135)` with white border, and the five original text lines at
+  x=68 with baseline coordinates 80/90/100/115/125.  Added an original-vs-C
+  pixel oracle for the dialog (70 UI screens) and white-box overlay/dismiss
+  checks.

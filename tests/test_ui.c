@@ -987,6 +987,38 @@ static void test_joystick_orig_oracle(void)
     else printf("joystick oracle: %d timed state steps matched original 0x133b0\n", checks);
 }
 
+static void test_save_error_dialog_overlay(void)
+{
+    snprintf(t_case, sizeof(t_case), "save_error_dialog_overlay");
+    cfg_set_defaults();
+    ui_init();
+    ui_enter_menu();
+    g_cfg_save_error = 1;
+    gfx_clear(0);
+    ui_draw();
+    check_i32("save error dialog draws white border",
+              g_fb[65 * SCREEN_W + 60], 3);
+    check_i32("save error dialog fills interior black",
+              g_fb[66 * SCREEN_W + 61], 0);
+    int has_text = 0;
+    for (int yy = 72; yy < 80; yy++)
+        for (int xx = 68; xx < 200; xx++)
+            if (g_fb[yy * SCREEN_W + xx] == 3) has_text = 1;
+    check_i32("save error dialog draws first text line", has_text, 1);
+    ui_key('x');
+    check_i32("save error dialog key clears error flag", g_cfg_save_error, 0);
+    check_i32("save error dialog key does not change state", g_state, ST_MENU);
+    gfx_clear(0);
+    ui_draw();
+    int still_has_text = 0;
+    for (int yy = 72; yy < 80; yy++)
+        for (int xx = 68; xx < 200; xx++)
+            if (g_fb[yy * SCREEN_W + xx] == 3) still_has_text = 1;
+    check_i32("save error dialog gone after dismissal",
+              (g_fb[65 * SCREEN_W + 60] != 3 ||
+               g_fb[66 * SCREEN_W + 61] != 0) && !still_has_text, 1);
+}
+
 int main(void)
 {
     test_joystick_mapping();
@@ -997,6 +1029,7 @@ int main(void)
     test_name_entry_flow();
     test_hall_wait_and_erase_confirm();
     test_mouse_widget_selection();
+    test_save_error_dialog_overlay();
     test_joystick_orig_oracle();
     if (g_failures) {
         fprintf(stderr, "%d/%d checks failed\n", g_failures, g_checks);
