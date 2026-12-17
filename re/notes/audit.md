@@ -377,3 +377,8 @@ selection, plus the unused scene opcode `0xfe` callback and effect-9 timer
 seeding.  All CTest suites, selftest, UI oracle (70 screens), cutscene oracle
 (48,501 checks), PCX Effects oracle (16,164 checks), and UI white-box suite
 (668 checks) pass.
+
+Follow-up rendering fix: board drawing now follows the original `0x1117e`
+order (erase eaten interiors -> muncher -> cell text/borders/safe markers ->
+troggles -> cell-flag cleanup), so moving muncher no longer paints over cell
+dividing lines.

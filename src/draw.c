@@ -353,12 +353,25 @@ static void game_draw_board_scene(int attract, int entry_wipe_stage) {
         gfx_draw_text(0, 6, lbuf, white, 8);
     }
 
-    /* Cells (0x1117e): eaten cells black out their interior first, then the
-       border/text/safe markers are redrawn. */
+    /* 0x1117e rendering order:
+       1. black out eaten (0x80) cell interiors;
+       2. draw the muncher;
+       3. draw dirty cell text, magenta borders, safe markers and 0x08 clears;
+       4. draw troggles in order.
+       Drawing cell borders after the muncher makes grid lines remain visible
+       over the muncher as it moves between cells. */
+    for (int c = 0; c < NCELLS; c++) {
+        if (g_game.cell_flags[c] & 0x80) {
+            int x = cell_x(c), y = cell_y(c);
+            gfx_fill_rect(x + 1, y + 1, x + 47, y + 29, 0);
+        }
+    }
+
+    draw_entity_11f26(&g_game.entities[0], st.speed_x, st.speed_y);
+    game_set_muncher_redraw(0); /* 0x11247: cleared after muncher redraw */
+
     for (int c = 0; c < NCELLS; c++) {
         int x = cell_x(c), y = cell_y(c);
-        if (g_game.cell_flags[c] & 0x80)
-            gfx_fill_rect(x + 1, y + 1, x + 47, y + 29, 0);
         if (g_game.cell_value[c] != 0 &&
             !(g_game.cell_flags[c] & 0x50)) {
             int tw = (int)strlen(g_game.cell_text[c]) * 8;
@@ -377,9 +390,6 @@ static void game_draw_board_scene(int attract, int entry_wipe_stage) {
             gfx_fill_rect(x + 1, y + 1, x + 47, y + 29, 0);
     }
 
-    /* Muncher first, then troggles in original draw order */
-    draw_entity_11f26(&g_game.entities[0], st.speed_x, st.speed_y);
-    game_set_muncher_redraw(0); /* 0x11247: cleared after muncher redraw */
     for (int i = 0; i < troggle_get_count(); i++) {
         int idx = troggle_get_order(i);
         if (idx >= 1 && idx <= MAX_TROGGLES)

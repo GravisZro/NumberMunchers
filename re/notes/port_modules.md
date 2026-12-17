@@ -877,3 +877,8 @@ paths remain intentionally replaced.
 Test coverage after the audit: UI white-box 668 checks, cutscene/oracle 48,501
 checks, PCX Effects oracle 16,164 checks, plus original-vs-C UI pixel oracle
 (70 screens) and playthrough/gameplay/sound suites.
+
+Board render order fix (0x1117e): the muncher is now drawn after the eaten-cell
+interior clears but before the dirty-cell text/borders/safe markers, with
+troggles drawn afterward.  This keeps the magenta cell-dividing lines visible
+over the muncher while it moves between cells.

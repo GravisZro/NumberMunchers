@@ -627,9 +627,17 @@ static void ref_draw_board(RefFb *fb)
     orig_vm_ds_read(g_vm, DS_SAFE_ZONE, orig_safe, NCELLS);
 
     for (int c = 0; c < NCELLS; c++) {
-        int x = nm_cell_bounds[c][1], y = nm_cell_bounds[c][0];
-        if (orig_flags[c] & 0x80)
+        if (orig_flags[c] & 0x80) {
+            int x = nm_cell_bounds[c][1], y = nm_cell_bounds[c][0];
             ref_fill(fb, x + 1, y + 1, x + 47, y + 29, 0);
+        }
+    }
+
+    /* Original 0x1117e draws the muncher before dirty cell text/borders. */
+    ref_draw_entity(fb, 0, 12, 10);
+
+    for (int c = 0; c < NCELLS; c++) {
+        int x = nm_cell_bounds[c][1], y = nm_cell_bounds[c][0];
         int val = rds16_ds((uint16_t)(DS_CELL_VALUES + c * 2));
         if (val != 0 && !(orig_flags[c] & 0x50)) {
             char txt[8];
@@ -648,7 +656,6 @@ static void ref_draw_board(RefFb *fb)
             ref_fill(fb, x + 1, y + 1, x + 47, y + 29, 0);
     }
 
-    ref_draw_entity(fb, 0, 12, 10);
     int nt = rds16_ds(DS_TROG_COUNT);
     for (int i = 0; i < nt; i++) {
         int idx = rds16_ds((uint16_t)(DS_TROG_ORDER + i * 2));
