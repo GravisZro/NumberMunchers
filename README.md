@@ -1,8 +1,7 @@
-# Number Munchers (MECC, 1990) – assembly-driven C/SDL2 reconstruction
+# Number Munchers (MECC, 1990) – C/SDL2 reconstruction
 
 A 1:1 reconstruction of MECC's 1990 DOS *Number Munchers* built from the
-original executable and resource files in `original/`, based on the game from
-<https://archive.org/details/NUMBER_VGA>.
+original executable and resource files in `original/`, based on [the original game](https://archive.org/details/NUMBER_VGA).
 
 ## Build & run
 
@@ -13,22 +12,12 @@ cmake --build build
 ```
 
 The game starts fullscreen by default with aspect-correct scaling. Use
-`--windowed` to run in a window (or pass `--fullscreen` explicitly):
+`--windowed` to run in a window:
 
 ```sh
 ./build/nmunchers --windowed
 ```
 
-## Tests
-
-Gameplay and cutscene unit tests run the original DOS code under Unicorn and
-compare the results with the C port (requires the Unicorn development
-library):
-
-```sh
-cmake --build build -j
-ctest --test-dir build --output-on-failure
-```
 
 ## Gameplay
 
