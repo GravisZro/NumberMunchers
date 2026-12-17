@@ -461,11 +461,18 @@ Transition integration now uses the real two-phase screen actions:
   before drawing the Hall screen.  Other UI screens draw directly as in the
   original.
 
-`tests/test_effects.c` (CTest target `nm_effects_tests`) executes the original
-effect engine under Unicorn with stubbed image-descriptor lookups, int 10h
-mode query, delay helper and VGA blitter logger.  It compares every rendered
-frame pixel-for-pixel against the C engine for both orientations, six speeds
-(8, 9, 10, 16, 20, 40) and solid/live modes.  `tests/test_cutscene.c` adds C
+The complete PCX Effects 1.03 library is now ported, not only effect 6:
+effects 0..9 (Wipe, Split, Crush, Slide, Sand, Drip, Explode, Diagonal,
+Spiral, Random) reproduce the original handlers at `0x1fce0`/`0x20950`,
+including all orientation paths, the `0x2095e`/`0x2098b` grid-cell helpers,
+the `0x20e9f` PRNG state machine and the exact PIT-derived sequencer/sample
+timing.  `gfx_transition_begin_effect_solid/live` select any effect and
+`gfx_effect_set_seed` controls the Random seed (the existing
+`gfx_transition_begin_solid/live` wrappers select effect 6).
+`tests/test_effects.c` executes the original drivers under Unicorn with a
+bounded original-memory event logger (delay markers split frames) and
+compares every rendered frame pixel-for-pixel for all effects/orientations
+and solid/live modes (effect 6 over six speeds as before).  `tests/test_cutscene.c` adds C
 integration checks for both board-entry wipe phases, palette timing, the
 cutscene cyan/white wipe frame counts, 31-update 15-tick hold, white palette
 setup and transition to scene play.
@@ -771,3 +778,22 @@ Extended UI parity coverage and fixed another generic-widget mouse path:
 * UI pixel-oracle coverage is now 69 original-vs-C screens; UI white-box tests
   are 571 checks.
 
+Closed the remaining library/input/timing gaps:
+
+* **Full PCX Effects 0..9** with all special orientations (Diagonal 5/6/9,
+  Spiral 2/1, Random RNG, Sand/Drip modes), verified frame-by-frame against
+  the original Unicorn oracle (16,164 checks).
+* **Content editor mouse semantics**: the Set Content table now uses the
+  original select-then-activate click behavior, and the Operations dialog
+  supports clicking a row to select it and clicking the selected row to
+  toggle it (with all-off error-modal blocking).
+* **Exact sound timing**: decoded OPL/speaker writes carry exact sequencer
+  tick counts and are scheduled at exact sample positions using the original
+  12*PIT-divisor (`16380/1193182` s) tick period instead of truncated integer
+  milliseconds; selftest still validates the original millisecond report and
+  additionally checks the exact tick positions.
+* **Information-page sprite clipping** now follows the original four
+  sequential independent clips in `0x11f26` rather than an else-if chain.
+
+UI pixel-oracle coverage remains 69 original-vs-C screens; UI white-box tests
+are 584 checks; effects oracle is 16,164 checks.

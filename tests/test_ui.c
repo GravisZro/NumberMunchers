@@ -396,12 +396,52 @@ static void test_password_flow(void)
     ui_key(K_ESC);
     check_i32("ops escape restores mask", cfg_get_byte(0x4a), 0);
     check_i32("ops escape closes dialog", g_content_dialog, 0);
+
     ui_key(K_ESC);
     check_i32("content escape reverts working copy", g_state, ST_OPTIONS);
     check_i32("content backup restored original lower",
               cfg_get_word(0x34), old_lo);
     check_i32("content backup restored original upper",
               cfg_get_word(0x3e), old_hi);
+
+    /* Content table mouse uses select-then-activate: clicking another cell
+       moves the selection only; clicking the selected cell activates it. */
+    ui_enter_option_content();
+    check_i32("content mouse starts row0 col0",
+              g_content_row == 0 && g_content_col == 0, 1);
+    int old_use = cfg_get_byte(0x28 + 1);
+    ui_mouse_click(105, 60 + 1 * 16); /* row1 col0, different cell */
+    check_i32("content mouse selects row1 col0",
+              g_content_row == 1 && g_content_col == 0, 1);
+    check_i32("content mouse first click does not activate",
+              cfg_get_byte(0x28 + 1), old_use);
+    ui_mouse_click(105, 60 + 1 * 16); /* selected cell activates Space */
+    check_i32("content mouse second click toggles use",
+              cfg_get_byte(0x28 + 1), !old_use);
+    /* Mouse in operations dialog: other row selects, selected row toggles. */
+    for (int k = 0; k < 4; k++) cfg_set_byte(0x4a + k, 0);
+    g_content_row = 3;
+    g_content_col = 3;
+    ui_key(K_SPACE);
+    check_i32("ops mouse dialog open", g_content_dialog, 3);
+    ui_mouse_click(210, 49 + 2 * 24);
+    check_i32("ops mouse selects row2", g_content_ops_row, 2);
+    check_i32("ops mouse first click does not toggle",
+              cfg_get_byte(0x4a + 2), 0);
+    ui_mouse_click(210, 49 + 2 * 24);
+    check_i32("ops mouse second click toggles row2",
+              cfg_get_byte(0x4a + 2), 1);
+    /* All-off validation still applies to mouse toggles. */
+    ui_mouse_click(210, 49 + 2 * 24);
+    check_i32("ops mouse toggling last on shows error", g_content_error, 1);
+    ui_mouse_click(210, 49 + 2 * 24);
+    check_i32("ops mouse ignored while error modal active",
+              g_content_error, 1);
+    ui_key(K_SPACE);
+    check_i32("ops mouse error dismissed", g_content_error, 0);
+    ui_key(K_ESC);
+    check_i32("ops mouse escape restores mask", cfg_get_byte(0x4a + 2), 0);
+    check_i32("ops mouse escape closes dialog", g_content_dialog, 0);
 
     if (oldcwd[0]) { if (chdir(oldcwd) != 0) { /* ignore */ } }
 }

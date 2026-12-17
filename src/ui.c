@@ -709,11 +709,12 @@ static void draw_info(void) {
         if (!pcx) continue;
         int sx = ent->b, sy = ent->a;
         int left = x + 4, top = y + 1, right = x + 44, bottom = y + 29;
-        /* 0x120d2 -> 0x11f26 clips entity draws to the board rect. */
+        /* 0x120d2 -> 0x11f26 clips entity draws to the board rect using four
+           sequential independent clips (not else-if). */
         if (left <= 0x14) { sx += 0x14 - left + 1; left = 0x15; }
-        else if (top < 0x1a) { sy += 0x1a - top + 1; top = 0x1b; }
-        else if (right > 0x134) right = 0x135;
-        else if (bottom > 0xb0) bottom = 0xb1;
+        if (top < 0x1a) { sy += 0x1a - top + 1; top = 0x1b; }
+        if (right > 0x134) right = 0x135;
+        if (bottom > 0xb0) bottom = 0xb1;
         if (left >= right || top >= bottom) continue;
         gfx_blit_pcx_region(pcx, sx, sy, left, top,
                             right - left + 1, bottom - top + 1);
@@ -2142,7 +2143,21 @@ void ui_mouse_click(int x, int y) {
         }
         break;
     case ST_OPT_CONTENT:
-        if (g_content_dialog == 0 && y >= 58 && y <= 158) {
+        if (g_content_dialog == 3) {
+            /* Modify Other: Operations rows use the generic list widget
+               mouse path: a click on the Use value of a different row only
+               selects it; clicking the selected row toggles it (Space). */
+            if (g_content_error) break;
+            for (int k = 0; k < 4; k++) {
+                int yy = 49 + k * 24;
+                if (y >= yy - 1 && y <= yy + 8 &&
+                    x >= 198 && x <= 234) {
+                    if (g_content_ops_row == k) update_content_from_keys(K_SPACE);
+                    else g_content_ops_row = k;
+                    return;
+                }
+            }
+        } else if (g_content_dialog == 0 && y >= 58 && y <= 158) {
             int r = (y - 58) / 16;
             if (r >= 0 && r < 6) {
                 int col = -1;
@@ -2151,9 +2166,14 @@ void ui_mouse_click(int x, int y) {
                 else if (x >= 193 && x < 255) col = 2;
                 else if (x >= 263 && x <= 318) col = 3;
                 if (col >= 0) {
-                    g_content_row = r;
-                    g_content_col = col;
-                    ui_key(K_SPACE);
+                    /* Generic 0xd430 table mouse path: different cell selects;
+                       clicking the already-selected cell converts to Space. */
+                    if (g_content_row == r && g_content_col == col)
+                        ui_key(K_SPACE);
+                    else {
+                        g_content_row = r;
+                        g_content_col = col;
+                    }
                 }
             }
         }

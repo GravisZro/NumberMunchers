@@ -36,18 +36,21 @@ void sound_set_event_observer(void (*obs)(int stream, int delay_ms, int kind)) {
 
 typedef struct {
     uint32_t ms;
+    uint64_t ticks;
     uint8_t reg;
     uint8_t value;
 } OplWrite;
 
 typedef struct {
     uint32_t ms;
+    uint64_t ticks;
     uint16_t frequency;
 } SpeakerWrite;
 
 typedef struct {
     int valid;
     uint32_t duration_ms;
+    uint64_t duration_ticks;
     OplWrite *writes;
     int write_count;
     SpeakerWrite *speaker;
@@ -147,6 +150,19 @@ static uint32_t tick_ms(uint64_t ticks) {
     return v > 0xffffffffu ? 0xffffffffu : (uint32_t)v;
 }
 
+/* Exact hardware tick period: one sequencer tick is 12 PIT interrupts at
+   divisor 0x555 (16380/1193182 s).  Playback schedules register/speaker writes
+   at exact sample positions rather than truncating to whole milliseconds. */
+static uint32_t g_rate = 49716;       /* OPL2 sample rate/timeline (DOSBox Staging) */
+static uint64_t ticks_to_samples(uint64_t ticks) {
+    return (uint64_t)(((__uint128_t)ticks * 16380u * (uint64_t)g_rate) /
+                      PIT_CLOCK);
+}
+
+static uint64_t ms_to_samples(uint64_t ms) {
+    return (uint64_t)(((__uint128_t)ms * (uint64_t)g_rate) / 1000u);
+}
+
 typedef struct {
     const uint8_t *data;
     size_t size;
@@ -200,6 +216,7 @@ static int ensure_speaker(Decoder *d, int extra) {
 static void dec_write(Decoder *d, uint8_t reg, uint8_t value) {
     if (!ensure_writes(d, 1)) { d->ended = 1; return; }
     d->writes[d->write_count].ms = tick_ms(d->ticks);
+    d->writes[d->write_count].ticks = d->ticks;
     d->writes[d->write_count].reg = reg;
     d->writes[d->write_count].value = value;
     d->write_count++;
@@ -208,6 +225,7 @@ static void dec_write(Decoder *d, uint8_t reg, uint8_t value) {
 static void dec_speaker(Decoder *d, uint16_t freq) {
     if (!ensure_speaker(d, 1)) return;
     d->speaker[d->speaker_count].ms = tick_ms(d->ticks);
+    d->speaker[d->speaker_count].ticks = d->ticks;
     d->speaker[d->speaker_count].frequency = freq;
     d->speaker_count++;
 }
@@ -431,6 +449,7 @@ static void append_launch_writes(MeccSound *s, uint8_t channel) {
         if (!p) return;
         s->writes = p;
         s->writes[s->write_count].ms = 0;
+        s->writes[s->write_count].ticks = 0;
         s->writes[s->write_count].reg = reg;
         s->writes[s->write_count].value = vals[i];
         s->write_count++;
@@ -445,6 +464,8 @@ typedef struct {
 static int seq_cmp(const void *a, const void *b) {
     const SeqWrite *x = (const SeqWrite *)a;
     const SeqWrite *y = (const SeqWrite *)b;
+    if (x->w.ticks < y->w.ticks) return -1;
+    if (x->w.ticks > y->w.ticks) return 1;
     if (x->w.ms < y->w.ms) return -1;
     if (x->w.ms > y->w.ms) return 1;
     if (x->seq < y->seq) return -1;
@@ -467,8 +488,9 @@ static void decode_number_score_loop(const uint8_t *res, size_t size, MeccSound 
     uint32_t section_duration = tick_ms(section_ticks);
     out->valid = 1;
     out->duration_ms = section_duration;
+    out->duration_ticks = section_ticks;
     /* 0xae/0xaf depth bits at conductor startup. */
-    OplWrite bd1 = {0, 0xbd, 0x80}, bd2 = {0, 0xbd, 0xc0};
+    OplWrite bd1 = {0, 0, 0xbd, 0x80}, bd2 = {0, 0, 0xbd, 0xc0};
     out->writes = (OplWrite *)realloc(out->writes, sizeof(OplWrite) * 2);
     out->write_count = 2; out->writes[0] = bd1; out->writes[1] = bd2;
 
@@ -493,6 +515,7 @@ static void decode_number_score_loop(const uint8_t *res, size_t size, MeccSound 
         MeccSound ts;
         memset(&ts, 0, sizeof(ts));
         ts.valid = 1; ts.duration_ms = tick_ms(d.ticks);
+        ts.duration_ticks = d.ticks;
         ts.writes = d.writes; ts.write_count = d.write_count;
         ts.speaker = d.speaker; ts.speaker_count = d.speaker_count;
         /* remove five generic launch preamble writes */
@@ -589,12 +612,14 @@ static void decode_adli_conductor(const uint8_t *res, size_t size,
         if (!pw) { sound_free(out); return; }
         out->writes = pw;
         out->writes[out->write_count].ms = 0;
+        out->writes[out->write_count].ticks = 0;
         out->writes[out->write_count].reg = 0xbd;
         out->writes[out->write_count].value = bd_vals[i];
         out->write_count++;
     }
 
     uint32_t max_ms = 0;
+    uint64_t max_ticks = 0;
     int ok = 1;
     /* Driver services active channels from 8 down to 0. */
     for (int ch = 8; ch >= 0 && ok; ch--) {
@@ -607,6 +632,7 @@ static void decode_adli_conductor(const uint8_t *res, size_t size,
             free(d.writes); free(d.speaker); ok = 0; break;
         }
         uint32_t dur = tick_ms(d.ticks);
+        if (d.ticks > max_ticks) max_ticks = d.ticks;
         if (dur > max_ms) max_ms = dur;
         /* Remove the five-channel reset preamble; launch writes above carry
            the complete original 0x16D5 sequence including both B0 writes. */
@@ -632,6 +658,7 @@ static void decode_adli_conductor(const uint8_t *res, size_t size,
     if (!ok || out->write_count == 0) { sound_free(out); return; }
     out->valid = 1;
     out->duration_ms = max_ms;
+    out->duration_ticks = max_ticks;
     stable_sort_writes(out);
 }
 
@@ -661,6 +688,7 @@ static MeccSound decode_mecc(const uint8_t *res, size_t size, uint8_t index) {
     }
     out.valid = 1;
     out.duration_ms = tick_ms(d.ticks);
+    out.duration_ticks = d.ticks;
     out.writes = d.writes; out.write_count = d.write_count;
     out.speaker = d.speaker; out.speaker_count = d.speaker_count;
     return out;
@@ -676,7 +704,6 @@ typedef struct {
 } ScheduledSpeaker;
 
 static SDL_AudioDeviceID g_dev = 0;
-static uint32_t g_rate = 49716;       /* OPL2 sample rate/timeline (DOSBox Staging) */
 static uint32_t g_output_rate = 49715;/* opened SDL device rate */
 static int16_t g_rs_prev = 0, g_rs_curr = 0;
 static double g_rs_phase = 0.0;
@@ -756,7 +783,7 @@ static void install_speaker_locked(const MeccSound *snd, uint64_t start_sample,
             g_spk_count = snd->speaker_count;
             for (int i = 0; i < snd->speaker_count; i++) {
                 g_spk_events[i].sample = start_sample +
-                    (uint64_t)snd->speaker[i].ms * g_rate / 1000u;
+                    ticks_to_samples(snd->speaker[i].ticks);
                 g_spk_events[i].frequency = snd->speaker[i].frequency;
             }
         }
@@ -765,14 +792,14 @@ static void install_speaker_locked(const MeccSound *snd, uint64_t start_sample,
 
 static void install_effect_locked(MeccSound *snd, uint32_t delay_ms) {
     uint64_t start_sample = g_generated;
-    uint64_t delay_samples = (uint64_t)delay_ms * g_rate / 1000u;
+    uint64_t delay_samples = ms_to_samples(delay_ms);
     uint32_t full_duration = snd->duration_ms + delay_ms;
     if (g_speaker_effects) {
         /* Replacing effects clears the previous speaker gate immediately. */
         if (g_chip) chip_write(0xb0, 0x00);
         install_speaker_locked(snd, start_sample + delay_samples,
             start_sample + delay_samples +
-            ((uint64_t)snd->duration_ms + 40u) * g_rate / 1000u);
+            ticks_to_samples(snd->duration_ticks) + ms_to_samples(40u));
         sound_free(&g_effect);
         g_effect_active = 0;
         return;
@@ -803,15 +830,16 @@ static void apply_effect_writes_locked(void) {
     if (!g_effect_active || g_generated < g_effect_start) return;
     uint64_t elapsed = g_generated - g_effect_start;
     while (g_effect_wi < g_effect.write_count) {
-        uint64_t at = (uint64_t)g_effect.writes[g_effect_wi].ms * g_rate / 1000u;
+        uint64_t at = ticks_to_samples(g_effect.writes[g_effect_wi].ticks);
         if (at > elapsed) break;
         chip_write(g_effect.writes[g_effect_wi].reg, g_effect.writes[g_effect_wi].value);
         g_effect_wi++;
     }
-    if (elapsed >= (uint64_t)g_effect.duration_ms * g_rate / 1000u) {
+    uint64_t effect_dur = ticks_to_samples(g_effect.duration_ticks);
+    if (elapsed >= effect_dur) {
         while (g_effect_wi < g_effect.write_count) {
-            uint64_t at = (uint64_t)g_effect.writes[g_effect_wi].ms * g_rate / 1000u;
-            if (at > (uint64_t)g_effect.duration_ms * g_rate / 1000u) break;
+            uint64_t at = ticks_to_samples(g_effect.writes[g_effect_wi].ticks);
+            if (at > effect_dur) break;
             chip_write(g_effect.writes[g_effect_wi].reg, g_effect.writes[g_effect_wi].value);
             g_effect_wi++;
         }
@@ -825,13 +853,13 @@ static void apply_effect_writes_locked(void) {
 static void apply_score_writes_locked(void) {
     if (!g_score_active || g_generated < g_score_start) return;
     uint64_t elapsed = g_generated - g_score_start;
-    uint64_t dur_samples = (uint64_t)g_score.duration_ms * g_rate / 1000u;
+    uint64_t dur_samples = ticks_to_samples(g_score.duration_ticks);
     if (dur_samples == 0) { g_score_active = 0; return; }
     uint64_t pos = g_score_loop ? elapsed % dur_samples
                                 : (elapsed < dur_samples ? elapsed : dur_samples);
     if (g_score_loop && elapsed != 0 && pos == 0) {
         while (g_score_wi < g_score.write_count) {
-            uint64_t at = (uint64_t)g_score.writes[g_score_wi].ms * g_rate / 1000u;
+            uint64_t at = ticks_to_samples(g_score.writes[g_score_wi].ticks);
             if (at > dur_samples) break;
             chip_write(g_score.writes[g_score_wi].reg, g_score.writes[g_score_wi].value);
             g_score_wi++;
@@ -839,7 +867,7 @@ static void apply_score_writes_locked(void) {
         g_score_wi = 0;
     }
     while (g_score_wi < g_score.write_count) {
-        uint64_t at = (uint64_t)g_score.writes[g_score_wi].ms * g_rate / 1000u;
+        uint64_t at = ticks_to_samples(g_score.writes[g_score_wi].ticks);
         if (at > pos) break;
         chip_write(g_score.writes[g_score_wi].reg, g_score.writes[g_score_wi].value);
         g_score_wi++;
@@ -1136,10 +1164,13 @@ int sound_selftest(void) {
                (gate-off zero-frequency writes lie between the notes). */
             static const uint16_t f[4] = {450, 440, 523, 554};
             static const uint32_t t[4] = {0, 54, 109, 164};
+            static const uint64_t tk[4] = {0, 4, 8, 12};
             int seen = 0;
             for (int k = 0; k < s.speaker_count && seen < 4; k++) {
                 if (s.speaker[k].frequency == 0) continue;
-                if (s.speaker[k].frequency != f[seen] || s.speaker[k].ms != t[seen]) {
+                if (s.speaker[k].frequency != f[seen] ||
+                    s.speaker[k].ms != t[seen] ||
+                    s.speaker[k].ticks != tk[seen]) {
                     fprintf(stderr, "sound: GSND 7 speaker mismatch at note %d\n", seen);
                     sound_free(&s); return 0;
                 }

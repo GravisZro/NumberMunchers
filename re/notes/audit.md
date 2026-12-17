@@ -59,8 +59,10 @@ the gaps above.
 The functional/gameplay/UI gaps listed above have been implemented in the C
 port:
 
-- **Transitions/cutscenes**: added snapshot/wipe transition overlay
-  (`gfx.c`) used for UI state changes and board entry; cutscene action now
+- **Transitions/cutscenes**: added the complete PCX Effects 1.03 engine
+  (all effects 0..9, orientations, RNG, speed/delay semantics) in `gfx.c`
+  with frame-by-frame original oracle tests, used for UI state changes and
+  board entry; cutscene action now
   performs cyan wipe, 15 PIT-tick hold, scene load, palette-entry-0 white,
   reverse white wipe, 10 ms pre-music delay, ~9.7125 Hz scene ticking,
   50-tick interruptible teardown hold, sound stop, 15-tick wait and scene-bank

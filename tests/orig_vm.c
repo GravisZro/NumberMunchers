@@ -8,7 +8,7 @@
 
 #define ORIG_DGROUP_PARA 0x2734u
 #define ORIG_DGROUP_LINEAR (ORIG_DGROUP_PARA * 16u)
-#define ORIG_STACK_PARA 0x9000u
+#define ORIG_STACK_PARA 0xF000u /* leaves 0x30000..0xF0000 for oracle event logs */
 #define ORIG_STACK_TOP 0xff00u
 #define ORIG_SENTINEL_PARA 0xf000u
 #define ORIG_SENTINEL_IP 0xfff0u

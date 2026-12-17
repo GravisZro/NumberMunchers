@@ -29,12 +29,17 @@ int gfx_text_width(const char *s, int font);
 void gfx_draw_text_centered(int y, const char *s, uint8_t color, int font);
 int gfx_text_height(int font);
 
-/* PCX Effects 1.03 effect 6 (Wipe, 0x1faf0 / 0x1fce0 / 0x206b0).
-   mode 1 reveals from the centre outward; mode 2 reveals from the screen
-   edges inward.  speed is the original 1..64 band step (the game uses 10).
+/* PCX Effects 1.03 transition engine (0x1faf0 / 0x1fce0 / 0x20950 / 0x20d50).
+   Effects 0..9: Wipe(0), Split(1), Crush(2), Slide(3), Sand(4), Drip(5),
+   Explode(6), Diagonal(7), Spiral(8), Random(9).  mode selects the
+   orientation; speed is the original 1..64 band/cell step (game uses 10).
    Solid mode wipes the snapshot of the previous image to one palette index;
-   live mode wipes the snapshot to whatever has just been drawn.
-   Each transition step is one effect frame (4 original blits). */
+   live mode reveals whatever has just been drawn.
+   Each transition step is one original delay iteration/frame. */
+void gfx_transition_begin_effect_solid(uint8_t color, int effect,
+                                       int mode, int speed);
+void gfx_transition_begin_effect_live(int effect, int mode, int speed);
+void gfx_effect_set_seed(uint16_t seed);
 void gfx_transition_begin_solid(uint8_t color, int mode, int speed);
 void gfx_transition_begin_live(int mode, int speed);
 void gfx_transition_advance_ticks(int ticks);

@@ -1,10 +1,11 @@
 #include "gfx.h"
 #include <string.h>
+#include <stdlib.h>
 
 uint8_t g_fb[SCREEN_W * SCREEN_H];
 uint8_t g_pal[768];
 
-/* Snapshot used by the PCX Effects 1.03 Wipe transition overlay. */
+/* Snapshot used by the PCX Effects 1.03 transition overlay. */
 static uint8_t g_trans_old[SCREEN_W * SCREEN_H];
 static uint8_t g_trans_target[SCREEN_W * SCREEN_H];
 static int g_trans_active;
@@ -12,40 +13,680 @@ static int g_trans_solid;
 static int g_trans_mode;
 static int g_trans_color;
 static int g_trans_speed;
+static int g_trans_effect;
 static int g_trans_frames;
 static int g_trans_elapsed;
 static int g_trans_target_valid;
+
+typedef struct {
+    int16_t dx1, dy1, dx2, dy2, sx, sy;
+} EffBlit;
+
+typedef struct {
+    int start, count;
+} EffFrame;
+
+static EffBlit *g_eff_blits;
+static int g_eff_blit_count, g_eff_blit_cap;
+static EffFrame *g_eff_frames;
+static int g_eff_frame_count, g_eff_frame_cap;
+static int g_eff_frame_start;
+static uint16_t g_eff_rng_lo, g_eff_rng_hi;
+static uint16_t g_eff_seed;
+static int g_eff_seed_set;
+
+static void eff_reset_build(void)
+{
+    g_eff_blit_count = 0;
+    g_eff_frame_count = 0;
+    g_eff_frame_start = 0;
+}
+
+static void eff_emit_blit(int dx1, int dy1, int dx2, int dy2,
+                          int sx, int sy)
+{
+    if (g_eff_blit_count >= g_eff_blit_cap) {
+        int cap = g_eff_blit_cap ? g_eff_blit_cap * 2 : 256;
+        EffBlit *p = (EffBlit *)realloc(g_eff_blits, (size_t)cap * sizeof(*p));
+        if (!p) return;
+        g_eff_blits = p;
+        g_eff_blit_cap = cap;
+    }
+    EffBlit *b = &g_eff_blits[g_eff_blit_count++];
+    b->dx1 = (int16_t)dx1; b->dy1 = (int16_t)dy1;
+    b->dx2 = (int16_t)dx2; b->dy2 = (int16_t)dy2;
+    b->sx = (int16_t)sx; b->sy = (int16_t)sy;
+}
+
+static void eff_emit_delay(void)
+{
+    if (g_eff_frame_count >= g_eff_frame_cap) {
+        int cap = g_eff_frame_cap ? g_eff_frame_cap * 2 : 64;
+        EffFrame *p = (EffFrame *)realloc(g_eff_frames, (size_t)cap * sizeof(*p));
+        if (!p) return;
+        g_eff_frames = p;
+        g_eff_frame_cap = cap;
+    }
+    EffFrame *f = &g_eff_frames[g_eff_frame_count++];
+    f->start = g_eff_frame_start;
+    f->count = g_eff_blit_count - g_eff_frame_start;
+    g_eff_frame_start = g_eff_blit_count;
+}
+
+static uint16_t eff_rng(uint16_t limit)
+{
+    uint16_t hi = g_eff_rng_hi;
+    uint16_t lo = g_eff_rng_lo;
+    uint16_t prod1 = (uint16_t)(0xdadau * (uint32_t)lo);
+    uint16_t cx = (uint16_t)(12u * (uint32_t)hi);
+    cx = (uint16_t)(cx + prod1);
+    uint32_t prod2 = 0xdadau * (uint32_t)hi;
+    uint16_t low = (uint16_t)prod2;
+    uint16_t sum = (uint16_t)(low + 0xfeedu);
+    uint16_t carry = sum < low;
+    uint16_t high = (uint16_t)(prod2 >> 16);
+    high = (uint16_t)(high + cx);
+    high = (uint16_t)(high + 0x000cu + carry);
+    g_eff_rng_lo = sum;
+    g_eff_rng_hi = high;
+    uint32_t v = (uint32_t)(high & 0x7fffu) * (uint32_t)limit;
+    return (uint16_t)(v / 0x7fffu);
+}
+
+/* Shared 0x2095:0x0e grid-cell helpers used by effects 7/8/9. */
+typedef struct {
+    int step, width, height, cols, rows;
+} EffGrid;
+
+static void eff_grid_init(EffGrid *g, int speed)
+{
+    g->step = speed;
+    g->width = SCREEN_W;
+    g->height = SCREEN_H;
+    g->cols = (SCREEN_W - 1) / g->step;
+    g->rows = (SCREEN_H - 1) / g->step;
+}
+
+static void eff_grid_cell(const EffGrid *g, int sx_i, int sy_i)
+{
+    int w2 = g->width - g->step;
+    int h2 = g->height - g->step;
+    int sx = sx_i * g->step;
+    int sy = sy_i * g->step;
+    if (sx >= w2) sx = w2;
+    if (sy >= h2) sy = h2;
+    eff_emit_blit(sx, sy, sx + g->step - 1, sy + g->step - 1, sx, sy);
+}
+
+/* Effect 0 (Wipe/Slide single-band sweep) from 0x1fce:0x2bc. */
+static void eff_build_0(int mode, int speed)
+{
+    int W = SCREEN_W, H = SCREEN_H;
+    int x2 = SCREEN_W - 1, y2 = SCREEN_H - 1;
+    int step = speed;
+    if (mode == 2) {
+        int limit = W - step;
+        int si = 0;
+        for (;;) {
+            int dx = si;
+            if (dx > limit) dx = limit;
+            eff_emit_blit(dx, 0, dx + step, y2, dx, 0);
+            eff_emit_delay();
+            if (si >= W) break;
+            si += step;
+        }
+    } else if (mode == 1) {
+        int si = step;
+        int bx_end = x2 + 1;
+        for (;;) {
+            if (si > W) si = W;
+            int dx1 = bx_end - si;
+            eff_emit_blit(dx1, 0, dx1 + step, y2, W - si, 0);
+            eff_emit_delay();
+            if (si >= W) break;
+            si += step;
+        }
+        goto done;
+    } else if (mode == 4) {
+        y2 = SCREEN_H;
+        int si = step + 1;
+        for (;;) {
+            if (si > H) si = H;
+            int dy1 = y2 - si;
+            eff_emit_blit(0, dy1, x2, dy1 + step, 0, H - si);
+            eff_emit_delay();
+            if (si >= H) break;
+            si += step;
+        }
+    } else {
+        int limit = H - step - 1;
+        int si = 0;
+        for (;;) {
+            int dy = si;
+            if (dy > limit) dy = limit;
+            eff_emit_blit(0, dy, x2, dy + step, 0, dy);
+            eff_emit_delay();
+            si += step;
+            if (si >= H) break;
+        }
+    }
+done: ;
+}
+
+/* Effect 1 (Split: horizontal/vertical halves) from 0x1fce:0x3f4. */
+static void eff_build_1(int mode, int speed)
+{
+    int W = SCREEN_W, H = SCREEN_H;
+    int x2 = SCREEN_W - 1, y2 = SCREEN_H - 1;
+    int step = speed;
+    if (mode != 2) {
+        y2++;
+        int limit = H - step - 1;
+        int si = H / 2;
+        int di = H / 2 + 1;
+        for (;;) {
+            int dx = si;
+            if (dx > limit) dx = limit;
+            eff_emit_blit(0, dx, x2, dx + step, 0, dx);
+            if (di > H) di = H;
+            int dy = y2 - di;
+            eff_emit_blit(0, dy, x2, dy + step, 0, H - di);
+            eff_emit_delay();
+            if (di >= H) break;
+            di += step;
+            si += step;
+        }
+    } else {
+        x2++;
+        int limit = W - step;
+        int si = W / 2;
+        int di = W / 2 + step;
+        for (;;) {
+            int dx = si;
+            if (dx > limit) dx = limit;
+            eff_emit_blit(dx, 0, dx + step, y2, dx, 0);
+            if (di > W) di = W;
+            eff_emit_blit(x2 - di, 0, x2 - di + step, y2, W - di, 0);
+            eff_emit_delay();
+            if (si >= limit) break;
+            si += step;
+            di += step;
+        }
+    }
+}
+
+/* Effect 2 (Crush) from 0x1fce:0x586. */
+static void eff_build_2(int mode, int speed)
+{
+    int W = SCREEN_W, H = SCREEN_H;
+    int x2 = SCREEN_W - 1, y2 = SCREEN_H - 1;
+    int step = speed;
+    if (mode != 2) {
+        y2++;
+        int limit = H - step - 1;
+        int si = 0;
+        int di = step + 1;
+        for (;;) {
+            int dx = si;
+            if (dx > limit) dx = limit;
+            eff_emit_blit(0, dx, x2, dx + step, 0, dx);
+            if (di > H) di = H;
+            int dy = y2 - di;
+            eff_emit_blit(0, dy, x2, dy + step, 0, H - di);
+            eff_emit_delay();
+            di += step;
+            si += step;
+            if (si >= H / 2) break;
+        }
+    } else {
+        x2++;
+        int limit = W / 2 - step;
+        int si = 0;
+        int di = step;
+        for (;;) {
+            int dx = si;
+            if (dx > limit) dx = limit;
+            eff_emit_blit(dx, 0, dx + step, y2, dx, 0);
+            if (di > W) di = W;
+            eff_emit_blit(x2 - di, 0, x2 - di + step, y2, W - di, 0);
+            eff_emit_delay();
+            if (si < limit) {
+                si += step;
+                di += step;
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+/* Effect 3 (Slide) from 0x1fce:0x300. */
+static void eff_build_3(int mode, int speed)
+{
+    int W = SCREEN_W, H = SCREEN_H;
+    int x2 = SCREEN_W - 1, y2 = SCREEN_H - 1;
+    int step = speed;
+    if (mode == 2) {
+        int si = step;
+        for (;;) {
+            if (si > W) si = W;
+            int sx = W - si;
+            eff_emit_blit(0, 0, si - 1, y2, sx, 0);
+            eff_emit_delay();
+            if (si >= W) break;
+            si += step;
+        }
+    } else if (mode == 1) {
+        x2++;
+        int si = step;
+        for (;;) {
+            int dx = (si < W) ? si : (W - 1);
+            eff_emit_blit(x2 - dx, 0, x2, y2, 0, 0);
+            eff_emit_delay();
+            if (si >= W) break;
+            si += step;
+        }
+    } else if (mode == 4) {
+        int si = step;
+        for (;;) {
+            int dy = (si < H) ? si : (H - 1);
+            eff_emit_blit(0, y2 - dy, x2, y2, 0, 0);
+            eff_emit_delay();
+            if (si >= H) break;
+            si += step;
+        }
+    } else {
+        int si = step;
+        for (;;) {
+            if (si > H) si = H;
+            eff_emit_blit(0, 0, x2, si - 1, 0, H - si);
+            eff_emit_delay();
+            if (si >= H) break;
+            si += step;
+        }
+    }
+}
+
+/* Effect 4 (Sand) from 0x1fce:0x654. */
+static void eff_build_4(int mode, int speed)
+{
+    (void)speed;
+    int H = SCREEN_H;
+    int x2 = SCREEN_W - 1;
+    if (mode == 4) {
+        int si = 0;
+        for (;;) {
+            int di = H;
+            for (;;) {
+                eff_emit_blit(0, di, x2, di, 0, si);
+                di--;
+                if (di < si) break;
+            }
+            eff_emit_delay();
+            si++;
+            if (si >= H) break;
+        }
+    } else {
+        int si = H - 1;
+        for (;;) {
+            int di = 0;
+            for (;;) {
+                eff_emit_blit(0, di, x2, di, 0, si);
+                di++;
+                if (di > si) break;
+            }
+            eff_emit_delay();
+            si--;
+            if (si < 0) break;
+        }
+    }
+}
+
+/* Effect 5 (Drip) from 0x1fce:0x702. */
+static void eff_build_5(int mode, int speed)
+{
+    (void)speed;
+    int H = SCREEN_H;
+    int x2 = SCREEN_W - 1;
+    if (mode == 4) {
+        int si = H - 1;
+        for (;;) {
+            int di = si;
+            for (;;) {
+                eff_emit_blit(0, di, x2, di, 0, si);
+                di--;
+                if (di < 0) break;
+            }
+            eff_emit_delay();
+            si--;
+            if (si < 0) break;
+        }
+    } else {
+        int si = 0;
+        for (;;) {
+            int di = si;
+            for (;;) {
+                eff_emit_blit(0, di, x2, di, 0, si);
+                di++;
+                if (di >= H) break;
+            }
+            eff_emit_delay();
+            si++;
+            if (si >= H) break;
+        }
+    }
+}
+
+/* Effect 6 (Explode/Wipe) from 0x1fce:0x7b0. */
+static void eff_build_6(int mode, int speed)
+{
+    int W = SCREEN_W, H = SCREEN_H;
+    int s = speed;
+    int halfW = W / 2, halfH = H / 2;
+    int frames = (halfW + s - 1) / s;
+    if (frames < 1) frames = 1;
+    for (int f = 0; f < frames; f++) {
+        if (mode == 2) {
+            int voff = f * s;
+            int hmax = ((halfH - 1) / s) * s;
+            int hoff = voff > hmax ? hmax : voff;
+            int vx_l = voff;
+            int vx_r = W - (f + 1) * s;
+            eff_emit_blit(vx_l, 0, vx_l + s, H - 1, vx_l, 0);
+            eff_emit_blit(vx_r, 0, vx_r + s, H - 1, vx_r, 0);
+            eff_emit_blit(0, hoff, W - 1, hoff + s, 0, hoff);
+            int yb = H - s - 1 - hoff;
+            eff_emit_blit(0, yb, W - 1, yb + s, 0, yb);
+        } else {
+            int vx_r = halfW + f * s;
+            int vx_l = halfW - s - f * s;
+            int vy_d = halfH + f * s;
+            int max_down = H - s - 1;
+            if (vy_d > max_down) vy_d = max_down;
+            int vy_u = halfH - 1 - f * s;
+            if (vy_u < 0) vy_u = 0;
+            eff_emit_blit(vx_r, 0, vx_r + s, H - 1, vx_r, 0);
+            eff_emit_blit(vx_l, 0, vx_l + s, H - 1, vx_l, 0);
+            eff_emit_blit(0, vy_d, W - 1, vy_d + s, 0, vy_d);
+            eff_emit_blit(0, vy_u, W - 1, vy_u + s, 0, vy_u);
+        }
+        eff_emit_delay();
+    }
+}
+
+/* Effect 7 (Diagonal) from 0x1fce:0x7f2. */
+static void eff_build_7(int mode, int speed)
+{
+    int outer = (SCREEN_H + SCREEN_W) / speed;
+    EffGrid g;
+    eff_grid_init(&g, speed);
+    int cols = g.cols, rows = g.rows;
+    if (mode == 6) {
+        int si = 0, di = rows, saved = si;
+        for (int c = 0; c < outer; c++) {
+            for (;;) {
+                eff_grid_cell(&g, si, di);
+                if (si == 0 || di == 0) break;
+                si--; di--;
+            }
+            eff_emit_delay();
+            si = saved + 1;
+            saved = si;
+            di = rows;
+            if (si > cols) {
+                si -= cols;
+                di -= si;
+                si = cols;
+            }
+        }
+    } else if (mode == 9) {
+        int si = cols, di = 0, saved = si;
+        for (int c = 0; c < outer; c++) {
+            for (;;) {
+                eff_grid_cell(&g, si, di);
+                if (si == cols || di == rows) break;
+                si++; di++;
+            }
+            eff_emit_delay();
+            si = saved - 1;
+            saved = si;
+            di = 0;
+            if (si < 0) {
+                si = -si;
+                di += si;
+                si = 0;
+            }
+        }
+    } else if (mode == 5) {
+        int si = cols, di = rows, saved = si;
+        for (int c = 0; c < outer; c++) {
+            for (;;) {
+                eff_grid_cell(&g, si, di);
+                if (si == cols || di == 0) break;
+                si++; di--;
+            }
+            eff_emit_delay();
+            si = saved - 1;
+            saved = si;
+            di = rows;
+            if (si < 0) {
+                di += si;
+                si = 0;
+            }
+        }
+    } else {
+        int si = 0, di = 0, saved = si;
+        for (int c = 0; c < outer; c++) {
+            for (;;) {
+                eff_grid_cell(&g, si, di);
+                if (si == 0 || di == rows) break;
+                si--; di++;
+            }
+            eff_emit_delay();
+            si = saved + 1;
+            saved = si;
+            di = 0;
+            if (si > cols) {
+                di = si - cols;
+                si = cols;
+            }
+        }
+    }
+}
+
+/* Effect 8 (Spiral) from 0x1fce:0x960. */
+static void eff_build_8(int mode, int speed)
+{
+    EffGrid g;
+    eff_grid_init(&g, speed);
+    int cols = g.cols, rows = g.rows;
+    int radius = cols / 2;
+    if (rows / 2 < radius) radius = rows / 2;
+    radius++;
+    if (mode == 2) {
+        int si = 0, di = 0;
+        int saved_si = si, saved_di = di;
+        int bound_x = cols, bound_y = rows;
+        for (int c = 0; c < radius; c++) {
+            for (;;) {
+                eff_grid_cell(&g, si, di);
+                if (si == bound_x) break;
+                si++;
+                eff_emit_delay();
+            }
+            for (;;) {
+                if (di == bound_y) break;
+                di++;
+                eff_grid_cell(&g, si, di);
+                eff_emit_delay();
+            }
+            for (;;) {
+                if (si == saved_si) break;
+                si--;
+                eff_grid_cell(&g, si, di);
+                eff_emit_delay();
+            }
+            for (;;) {
+                if (di == saved_di) break;
+                di--;
+                eff_grid_cell(&g, si, di);
+                eff_emit_delay();
+            }
+            si++; saved_si = si;
+            di++; saved_di = di;
+            bound_x--; bound_y--;
+        }
+    } else {
+        int si = radius - 1, di = radius - 1;
+        int saved_si = si, saved_di = di;
+        int bound_x = cols - radius + 1;
+        int bound_y = rows - radius + 1;
+        for (int c = 0; c < radius; c++) {
+            for (;;) {
+                if (si == bound_x) break;
+                si++;
+                eff_grid_cell(&g, si, di);
+                eff_emit_delay();
+            }
+            for (;;) {
+                if (di == bound_y) break;
+                di++;
+                eff_grid_cell(&g, si, di);
+                eff_emit_delay();
+            }
+            for (;;) {
+                if (si == saved_si) break;
+                si--;
+                eff_grid_cell(&g, si, di);
+                eff_emit_delay();
+            }
+            for (;;) {
+                eff_grid_cell(&g, si, di);
+                if (di == saved_di) break;
+                di--;
+                eff_emit_delay();
+            }
+            si--; saved_si = si;
+            di--; saved_di = di;
+            bound_x++; bound_y++;
+        }
+    }
+}
+
+/* Effect 9 (Random block reveal) from 0x1fce:0x9c0. */
+static void eff_build_9(int mode, int speed)
+{
+    (void)mode;
+    int step = speed;
+    int cols = 0, rows = 0;
+    for (;;) {
+        cols = (SCREEN_W - 1) / step;
+        rows = (SCREEN_H - 1) / step;
+        uint32_t cells = (uint32_t)(cols + 1) * (uint32_t)(rows + 1);
+        if (cells < 0x800u) break;
+        step *= 2;
+    }
+    EffGrid g = { step, SCREEN_W, SCREEN_H, cols, rows };
+    int total = (cols + 1) * (rows + 1);
+    uint8_t *visited = (uint8_t *)calloc((size_t)total + 2u, 1u);
+    if (!visited) return;
+    if (!g_eff_seed_set) g_eff_seed = 0;
+    g_eff_rng_lo = g_eff_seed;
+    g_eff_rng_hi = 0;
+    for (int iter = 0; iter < total; iter++) {
+        uint16_t limit = (uint16_t)(total - iter);
+        uint16_t r = eff_rng(limit);
+        if (r == 0) r = 1;
+        int bx = 0;
+        for (;;) {
+            if (visited[bx] == 0) {
+                r--;
+                if (r == 0) break;
+            }
+            bx++;
+        }
+        visited[bx] = 1;
+        int row = bx / (cols + 1);
+        int rem = bx % (cols + 1);
+        rem--;
+        if (rem < 0) rem = cols;
+        eff_grid_cell(&g, rem, row);
+        eff_emit_delay();
+    }
+    free(visited);
+}
 
 static void trans_init_speed(int speed)
 {
     if (speed < 1) speed = 1;
     if (speed > 64) speed = 64;
     g_trans_speed = speed;
-    /* Original handler at 0x206b0/0x20805 advances vertical strips for
-       ceil((source_width/2)/step) frames (160 px half-width for VGA). */
-    g_trans_frames = (SCREEN_W / 2 + speed - 1) / speed;
+}
+
+static void trans_build(int effect, int mode, int speed)
+{
+    eff_reset_build();
+    g_trans_effect = effect;
+    trans_init_speed(speed);
+    switch (effect) {
+    case 0: eff_build_0(mode, g_trans_speed); break;
+    case 1: eff_build_1(mode, g_trans_speed); break;
+    case 2: eff_build_2(mode, g_trans_speed); break;
+    case 3: eff_build_3(mode, g_trans_speed); break;
+    case 4: eff_build_4(mode, g_trans_speed); break;
+    case 5: eff_build_5(mode, g_trans_speed); break;
+    case 6: eff_build_6(mode, g_trans_speed); break;
+    case 7: eff_build_7(mode, g_trans_speed); break;
+    case 8: eff_build_8(mode, g_trans_speed); break;
+    case 9: eff_build_9(mode, g_trans_speed); break;
+    default: eff_build_6(mode, g_trans_speed); break;
+    }
+    g_trans_frames = g_eff_frame_count;
     if (g_trans_frames < 1) g_trans_frames = 1;
     g_trans_elapsed = 0;
 }
 
-void gfx_transition_begin_solid(uint8_t color, int mode, int speed) {
+void gfx_effect_set_seed(uint16_t seed)
+{
+    g_eff_seed = seed;
+    g_eff_rng_lo = seed;
+    g_eff_rng_hi = 0;
+    g_eff_seed_set = 1;
+}
+
+void gfx_transition_begin_effect_solid(uint8_t color, int effect,
+                                       int mode, int speed)
+{
     memcpy(g_trans_old, g_fb, sizeof(g_fb));
     g_trans_active = 1;
     g_trans_solid = 1;
-    g_trans_mode = (mode == 2) ? 2 : 1;
+    g_trans_mode = mode;
     g_trans_color = color;
     g_trans_target_valid = 0;
-    trans_init_speed(speed);
+    trans_build(effect, mode, speed);
+    g_eff_seed_set = 0; /* effect 9 reseeds on each selected transition */
 }
 
-void gfx_transition_begin_live(int mode, int speed) {
+void gfx_transition_begin_effect_live(int effect, int mode, int speed)
+{
     memcpy(g_trans_old, g_fb, sizeof(g_fb));
     g_trans_active = 1;
     g_trans_solid = 0;
-    g_trans_mode = (mode == 2) ? 2 : 1;
+    g_trans_mode = mode;
     g_trans_color = 0;
     g_trans_target_valid = 0;
-    trans_init_speed(speed);
+    trans_build(effect, mode, speed);
+    g_eff_seed_set = 0;
+}
+
+void gfx_transition_begin_solid(uint8_t color, int mode, int speed)
+{
+    gfx_transition_begin_effect_solid(color, 6, mode, speed);
+}
+
+void gfx_transition_begin_live(int mode, int speed)
+{
+    gfx_transition_begin_effect_live(6, mode, speed);
 }
 
 void gfx_transition_advance_ticks(int ticks) {
@@ -80,52 +721,20 @@ static void trans_apply_blit(int dx1, int dy1, int dx2, int dy2,
         for (int y = dy1; y <= dy2; y++) {
             int syp = sy + (y - oy1);
             if (syp < 0 || syp >= SCREEN_H) continue;
-            for (int x = dx1; x <= dx2; x++) {
-                int sxp = sx + (x - ox1);
-                if (sxp < 0 || sxp >= SCREEN_W) continue;
-                g_fb[y * SCREEN_W + x] = g_trans_target[syp * SCREEN_W + sxp];
+            int xlo = dx1, xhi = dx2;
+            int sxp = sx + (xlo - ox1);
+            if (sxp >= 0 && sxp + (xhi - xlo) < SCREEN_W) {
+                memcpy(g_fb + y * SCREEN_W + xlo,
+                       g_trans_target + syp * SCREEN_W + sxp,
+                       (size_t)(xhi - xlo + 1));
+            } else {
+                for (int x = xlo; x <= xhi; x++) {
+                    int sxx = sx + (x - ox1);
+                    if (sxx < 0 || sxx >= SCREEN_W) continue;
+                    g_fb[y * SCREEN_W + x] = g_trans_target[syp * SCREEN_W + sxx];
+                }
             }
         }
-    }
-}
-
-/* Emit the four blits of one effect-6 handler iteration.  Rectangles and
-   clamping mirror the original orientation-1/orientation-2 loops:
-   mode 1 starts at the centre and expands outwards, mode 2 starts at the
-   screen edges and contracts inwards; horizontal bands freeze once they
-   reach the half-height while vertical bands continue to the centre. */
-static void trans_apply_frame(int f)
-{
-    int W = SCREEN_W, H = SCREEN_H;
-    int s = g_trans_speed;
-    int halfW = W / 2, halfH = H / 2;
-    if (f < 0) f = 0;
-    if (f >= g_trans_frames) f = g_trans_frames - 1;
-    if (g_trans_mode == 1) {
-        int vx_r = halfW + f * s;
-        int vx_l = halfW - s - f * s;
-        int vy_d = halfH + f * s;
-        int max_down = H - s - 1;
-        if (vy_d > max_down) vy_d = max_down;
-        int vy_u = halfH - 1 - f * s;
-        if (vy_u < 0) vy_u = 0;
-        trans_apply_blit(vx_r, 0, vx_r + s, H - 1, vx_r, 0);
-        trans_apply_blit(vx_l, 0, vx_l + s, H - 1, vx_l, 0);
-        trans_apply_blit(0, vy_d, W - 1, vy_d + s, 0, vy_d);
-        trans_apply_blit(0, vy_u, W - 1, vy_u + s, 0, vy_u);
-    } else {
-        int voff = f * s;
-        int hstep = s;
-        int hmax = ((halfH - 1) / hstep) * hstep;
-        int hoff = voff;
-        if (hoff > hmax) hoff = hmax;
-        int vx_l = voff;
-        int vx_r = W - (f + 1) * s;
-        trans_apply_blit(vx_l, 0, vx_l + s, H - 1, vx_l, 0);
-        trans_apply_blit(vx_r, 0, vx_r + s, H - 1, vx_r, 0);
-        trans_apply_blit(0, hoff, W - 1, hoff + s, 0, hoff);
-        int yb = H - s - 1 - hoff;
-        trans_apply_blit(0, yb, W - 1, yb + s, 0, yb);
     }
 }
 
@@ -139,8 +748,15 @@ void gfx_transition_apply(void) {
     int last = g_trans_elapsed;
     if (last < 0) last = 0;
     if (last >= g_trans_frames) last = g_trans_frames - 1;
-    for (int f = 0; f <= last; f++)
-        trans_apply_frame(f);
+    for (int f = 0; f <= last; f++) {
+        if (f >= g_eff_frame_count) break;
+        EffFrame *fr = &g_eff_frames[f];
+        int end = fr->start + fr->count;
+        for (int k = fr->start; k < end; k++) {
+            EffBlit *b = &g_eff_blits[k];
+            trans_apply_blit(b->dx1, b->dy1, b->dx2, b->dy2, b->sx, b->sy);
+        }
+    }
 }
 
 void gfx_set_palette(const uint8_t *rgb768) {
