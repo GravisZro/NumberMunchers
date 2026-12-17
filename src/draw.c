@@ -153,9 +153,9 @@ static void draw_level_cartoon(const GameRenderState *st) {
         gfx_clear(11);
         return;
     }
-    gfx_set_palette_pcx(st->scene_image);
     /* 0x0f22f: VGA palette entry 0 is explicitly set to white before the
-       white wipe and remains white for scene rendering. */
+       white wipe and remains white for scene rendering; the rest of the
+       scene palette was loaded during setup (0x0f33d). */
     g_pal[0] = 255; g_pal[1] = 255; g_pal[2] = 255;
     memcpy(g_fb, g_scene_surface, sizeof(g_scene_surface));
 }
@@ -359,20 +359,6 @@ static void game_draw_board_scene(int attract, int entry_wipe_stage) {
     /* Board outer border */
     gfx_rect(18, 24, 310, 178, magenta);
 
-    char rbuf[64];
-    rule_text(rbuf, sizeof(rbuf));
-    int rw = (int)strlen(rbuf) * 8;
-    gfx_draw_text(164 - rw / 2, 6, rbuf, white, 8);
-
-    char lbuf[32];
-    if (attract) {
-        /* Reference board HUD under demo: x=30 "Demo". */
-        gfx_draw_text(30, 6, "Demo", white, 8);
-    } else {
-        snprintf(lbuf, sizeof(lbuf), "Level: %d", g_game.level);
-        gfx_draw_text(0, 6, lbuf, white, 8);
-    }
-
     /* 0x1117e rendering order:
        1. black out eaten (0x80) cell interiors;
        2. draw the muncher;
@@ -420,6 +406,22 @@ static void game_draw_board_scene(int attract, int entry_wipe_stage) {
     for (int c = 0; c < NCELLS; c++)
         g_game.cell_flags[c] &= 0x40;
 
+    /* Original 0x115b6 order after the board pass: banner (0x118e1),
+       rule header (0x1194f), score/lives (0x11b31/0x11c96), level/demo
+       label (0x11d5b), with the pause Time-out banner drawn on top later. */
+    if (st.hide_level && !st.trog_banner_cleared) {
+        /* 0x11869: draws "Trogg" at y=67 and "le!" at y=108, then the
+           outline rectangle (0,62)-(15,136). */
+        draw_vertical_text(5, 67, "Trogg", white);
+        draw_vertical_text(5, 108, "le!", white);
+        gfx_rect(0, 62, 15, 136, white);
+    }
+
+    char rbuf[64];
+    rule_text(rbuf, sizeof(rbuf));
+    int rw = (int)strlen(rbuf) * 8;
+    gfx_draw_text(164 - rw / 2, 6, rbuf, white, 8);
+
     /* Bottom HUD: normal score/lives, demo footer prompt. */
     if (attract) {
         const char *demo_prompt = "Press a key for Muncher Menu";
@@ -438,15 +440,18 @@ static void game_draw_board_scene(int attract, int entry_wipe_stage) {
         }
     }
 
-    if (st.hide_level) {
-        /* 0x11869: draws "Trogg" at y=67 and "le!" at y=108, then the
-           outline rectangle (0,62)-(15,136). */
-        draw_vertical_text(5, 67, "Trogg", white);
-        draw_vertical_text(5, 108, "le!", white);
-        gfx_rect(0, 62, 15, 136, white);
+    char lbuf[32];
+    if (attract) {
+        /* Reference board HUD under demo: x=30 "Demo". */
+        gfx_draw_text(30, 6, "Demo", white, 8);
+    } else {
+        snprintf(lbuf, sizeof(lbuf), "Level: %d", g_game.level);
+        gfx_draw_text(0, 6, lbuf, white, 8);
     }
+
     if (g_game.paused) {
-        /* 0x11df6: left-edge vertical "Time out" banner */
+        /* 0x11df6: left-edge vertical "Time out" banner, drawn over any
+           still-visible Troggle warning exactly like the original. */
         gfx_rect(0, 62, 15, 136, white);
         draw_vertical_text(5, 67, "Time out", white);
     }
@@ -500,6 +505,16 @@ void game_draw(void) {
         default:
             break;
         }
+    }
+    if (st.entry_wipe_stage) {
+        /* Original 0x1175a runs both blocking wipes before 0x115b6 draws
+           the board; while wipe stages are active only the wipe snapshot is
+           presented. */
+        if (st.entry_wipe_stage == 2) {
+            g_pal[0] = 0; g_pal[1] = 0; g_pal[2] = 121;
+        }
+        gfx_transition_apply();
+        return;
     }
     game_draw_board_scene(st.attract_active ? 1 : 0, st.entry_wipe_stage);
     if (gfx_transition_active()) gfx_transition_apply();

@@ -1401,11 +1401,6 @@ void ui_draw(void) {
         g_ui_wipe_mode = 0;
         gfx_transition_cancel();
     }
-    if (g_state != ST_TITLE && g_state != ST_MENU && g_state != ST_HALL &&
-        g_state != ST_GAME) {
-        const NmPcx *menu = nm_get_pcx(0x1779);
-        if (menu) memcpy(g_pal, menu->palette, 768);
-    }
     if (g_ui_wipe_mode) {
         /* Original blocking wipes cover the previous screen before the new
            title/Hall artwork and palette are drawn.  The solid wipe overlay

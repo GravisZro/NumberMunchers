@@ -1285,6 +1285,30 @@ static void test_audit_regressions(void)
     check_i32("demo exit completes", game_attract_active(), 0);
     check_i32("demo exit reaches menu", g_state, ST_MENU);
 
+    /* Pausing overlays Time out on Troggle warning; unpausing clears the
+       banner strip (0x11e69) and suppresses Troggle until hide_level resets. */
+    cfg_set_defaults();
+    memset(&g_game, 0, sizeof(g_game));
+    g_state = ST_GAME;
+    game_set_hide_level(1);
+    GameRenderState brs;
+    game_get_render_state(&brs);
+    check_i32("Troggle banner initially visible",
+              brs.hide_level == 1 && brs.trog_banner_cleared == 0, 1);
+    game_key(K_ENTER);
+    check_i32("pause freezes Troggle warning", g_game.paused, 1);
+    game_key(K_ENTER);
+    check_i32("unpause clears banner strip", g_game.paused, 0);
+    game_get_render_state(&brs);
+    check_i32("Troggle banner suppressed after unpause",
+              brs.hide_level == 1 && brs.trog_banner_cleared == 1, 1);
+    game_set_hide_level(0);
+    game_set_hide_level(1);
+    game_get_render_state(&brs);
+    check_i32("new Troggle warning redraws banner",
+              brs.trog_banner_cleared == 0, 1);
+    game_set_hide_level(0);
+
     /* Title mouse click enters main menu immediately (0x13860 -> 0x12b4c). */
     cfg_set_defaults();
     ui_init();

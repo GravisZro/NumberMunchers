@@ -53,6 +53,7 @@ typedef struct {
     int speed_x;
     int speed_y;
     int entry_wipe_stage;
+    int trog_banner_cleared;
 } GameRenderState;
 
 void game_get_render_state(GameRenderState *state);

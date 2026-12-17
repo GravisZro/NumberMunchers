@@ -39,6 +39,23 @@ scene compositor, cutscene transitions, and UI title/Hall/Info layers.
   `tests/test_cutscene.c`): original `0x10cf:9` clears to palette index 0
   (white via the cutscene DAC entry-0 override), not index 3; C and the scene
   oracle reference now use index 0.
+* **Unpause banner clear** (`src/game.c`, `src/game.h`, `src/draw.c`): pausing
+  still overlays Time out on a live Troggle warning, but unpausing now models
+  `0x11e69` clearing the banner strip and suppresses the Troggle text until
+  the warning is re-established.
+* **Board/HUD call order** (`src/draw.c`): board pass -> Troggle banner ->
+  rule header -> score/lives -> level/demo -> Time-out banner -> modal/quit,
+  matching `0x115b6` and pause overlay order (including non-overlapping calls).
+* **Scene cleanup timing** (`src/game.c`): scene actors/callbacks are freed
+  before the 50-tick teardown hold, matching `0xf2f7`/`0xf3b5`; retained
+  surface output stays unchanged.
+* **Scene/UI palette ordering** (`src/game.c`, `src/ui.c`): scene palette now
+  loads during scene setup (`0x0f33d`) before the white DAC entry-0 override;
+  non-PCX UI screens no longer force-reload the menu palette each frame and
+  inherit the previous PCX palette as in the original.
+* **Board-entry wipe presentation** (`src/draw.c`): during wipe stages only
+  the transition snapshot is presented (no board drawn underneath), and the
+  DAC entry-0 dark-blue change is applied only for phase 2.
 
 ## Verified matching
 
@@ -61,21 +78,15 @@ scene compositor, cutscene transitions, and UI title/Hall/Info layers.
 
 ## Residual non-visible/latent rendering differences
 
-* Same-pixel non-overlapping call-order differences: rule/Level text and
-  Troggle/Time-out banners are emitted before/after cells/HUD in a different
-  statement order than `0x115b6`, but their rectangles are disjoint.
 * Original save-under/restore (`0xabf5` flags bit `0x02`, config error modal
-  `0x7a91`) is emulated by full redraws rather than pixel restore.  The
+  `0x7a91`) is emulated by full redraws rather than pixel restore; the
   deferred config-save-error overlay is drawn after transitions whereas the
   original is synchronous inline.
 * Scene dirty-rectangle computation approximates `0x7255` old/new difference
   rectangles with old/current bound rectangles; opaque actor blits make shipped
   scene frames match the oracle.
-* Cutscene scene resources are freed after the 50/15-tick waits rather than
-  before the 50-tick hold; retained surface output is unchanged.
 * Scene opcode `0xfe` per-thread callback remains unimplemented (no shipped
-  SCPT uses it).  Board-entry wipes are presented as overlays over a redrawn
-  board rather than blocking-before-draw (solid snapshot overlay hides this).
-* Scene palette application occurs at draw time rather than scene setup; UI
-  non-PCX screens force the menu palette instead of inheriting the prior PCX
-  palette (only entry 252 differs among shipped PCX resources).
+  SCPT uses it).
+* Game-entry final palette still resets to the menu palette in the C immediate
+  renderer; original inherits the preceding screen's palette except DAC entry
+  0 (only entry 252 differs among shipped PCX resources).

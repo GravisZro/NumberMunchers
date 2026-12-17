@@ -23,6 +23,9 @@ Game g_game;
 
 static int g_icon_state;       /* 0x599c: 1..3 for HUD life icon animation */
 static int g_hide_level;       /* 0x59fe */
+/* Original 0x11e69 unpause clears the left banner strip, erasing a live
+   Troggle warning without redrawing it until the warning state changes. */
+static int g_trog_banner_cleared;
 static int g_level_clear_pending;
 static int g_level_clear_stage;
 static int g_level_clear_wait_ticks;
@@ -102,7 +105,10 @@ static void detect_cpu_speed(void) {
     else { g_speed_x = 8; g_speed_y = 6; }
 }
 
-void game_set_hide_level(int v) { g_hide_level = v; }
+void game_set_hide_level(int v) {
+    g_hide_level = v;
+    if (v) g_trog_banner_cleared = 0;
+}
 void game_set_icon_state(int v) { g_icon_state = v; }
 void game_set_eaten_modal(int species, int excl) {
     g_msg_modal = 1;
@@ -150,6 +156,7 @@ void game_get_render_state(GameRenderState *state) {
     state->speed_x = g_speed_x;
     state->speed_y = g_speed_y;
     state->entry_wipe_stage = g_game_entry_wipe;
+    state->trog_banner_cleared = g_trog_banner_cleared;
 }
 
 /* 0xa15d: mark cell dirty */
@@ -678,6 +685,7 @@ static void start_level_jobs(int start_cell) {
     events_reset();
     g_icon_state = 2;
     g_hide_level = 0;
+    g_trog_banner_cleared = 0;
     g_level_clear_pending = 0;
     g_msg_modal = 0;
     detect_cpu_speed();
@@ -915,6 +923,12 @@ static int load_scene_resources(int scene_idx) {
     g_scene_index = scene_idx;
     g_scene_accum = 0.0;
     scene_reset_surface();
+    /* 0x0f33d loads the scene PCX palette during setup, before the white
+       DAC entry-0 override and white wipe. */
+    {
+        const NmPcx *scene_pcx = nm_get_pcx(g_scene_image);
+        if (scene_pcx) memcpy(g_pal, scene_pcx->palette, 768);
+    }
     /* 0x0f4b3: load the scene ADLI/PSND bank and set DS:138a=1 for the
        duration of the scene (sound_stop_all is done before the 15-tick wait
        in 0x0f33d, not here). */
@@ -1074,7 +1088,9 @@ void game_update(int ticks) {
             }
             if (g_scene.valid) scene_apply_paint_events(&g_scene, g_scene_image);
             if (g_scene.finished || !g_scene.valid) {
-                /* 0xf2f7/0x0f3b5: hold last frame for up to 50 PIT ticks. */
+                /* 0xf2f7/0x0f3b5: destroy the scene actor/resources before
+                   the 50-tick teardown hold; the retained surface stays. */
+                scene_free(&g_scene);
                 g_scene_phase = SCENE_TEARDOWN_HOLD;
                 g_scene_timer = orig_ticks_to_60hz(50);
                 break;
@@ -1249,7 +1265,17 @@ void game_key(int key) {
         return;
     }
     if (key == K_ESC) { g_game.quit_confirm = 1; g_quit_sel = 2; return; }
-    if (key == K_ENTER) { g_game.paused = !g_game.paused; return; }
+    if (key == K_ENTER) {
+        if (!g_game.paused) {
+            g_game.paused = 1; /* 0x11df6 draws Time out over existing banner */
+        } else {
+            /* 0x11e69 unpause fills the banner strip black, erasing a live
+               Troggle warning as well. */
+            g_game.paused = 0;
+            if (g_hide_level) g_trog_banner_cleared = 1;
+        }
+        return;
+    }
     if (g_game.paused) return;
     if (g_game.game_over || g_level_clear_pending) return;
     int k = 0;
