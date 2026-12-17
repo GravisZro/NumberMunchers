@@ -155,12 +155,13 @@ static uint32_t tick_ms(uint64_t ticks) {
    at exact sample positions rather than truncating to whole milliseconds. */
 static uint32_t g_rate = 49716;       /* OPL2 sample rate/timeline (DOSBox Staging) */
 static uint64_t ticks_to_samples(uint64_t ticks) {
-    return (uint64_t)(((__uint128_t)ticks * 16380u * (uint64_t)g_rate) /
-                      PIT_CLOCK);
+    /* Decoded stream lengths stay well below 1e6 ticks, so this product fits
+       in 64 bits on all 32-bit MinGW targets as well. */
+    return (ticks * 16380ull * (uint64_t)g_rate) / PIT_CLOCK;
 }
 
 static uint64_t ms_to_samples(uint64_t ms) {
-    return (uint64_t)(((__uint128_t)ms * (uint64_t)g_rate) / 1000u);
+    return (ms * (uint64_t)g_rate) / 1000ull;
 }
 
 typedef struct {
