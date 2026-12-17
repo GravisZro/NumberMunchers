@@ -14,7 +14,7 @@ static void run_job(int id, int handler) {
         if (id == 4) muncher_handler_944d();
         break;
     case 3:
-        set_event(5, 0);
+        set_event(5, 1); /* 0x9917 */
         game_set_hide_level(0);
         job_remove(id);
         break;

@@ -153,6 +153,8 @@ static void run_selftest(void) {
     }
     int demo_boards_ok = game_attract_active() != 0;
     game_key(K_SPACE);
+    for (int t = 0; t < 80 && game_attract_active(); t++)
+        game_update(1);
     if (!demo_boards_ok || g_state != ST_MENU || game_attract_active()) {
         printf("selftest failed: attract run/exit\n");
         exit(1);
@@ -273,7 +275,6 @@ int main(int argc, char **argv) {
                 if (g_mouse_click_y >= SCREEN_H) g_mouse_click_y = SCREEN_H - 1;
                 g_mouse_click_pending = 1;
             } else if (ev.type == SDL_KEYDOWN) {
-                if (ev.key.repeat) continue;
                 if (ev.key.keysym.mod & KMOD_ALT) {
                     /* Original resident shortcuts: Alt+S sound, Alt+M music,
                        Alt+P AdLib/PC-speaker device toggle. */

@@ -51,7 +51,6 @@ void species_cell_effect_81de(int idx) {
     switch (sp) {
     case 2: /* laborus (0x8252): regenerate cell */
         gen_cell(c);
-        g_game.cell_flags[c] |= 0x20;
         break;
     case 4: /* assistus (0x822b): clear cell value */
         g_game.cell_value[c] = 0;
@@ -64,11 +63,10 @@ void species_cell_effect_81de(int idx) {
             g_game.cell_value[c] = 0;
         } else {
             gen_cell(c);
-            g_game.cell_flags[c] |= 0x20;
         }
         break;
     }
-    mark_cell_a15d(c);
+    /* 0x81de has no dirty-flag/mark_cell side effects. */
 }
 
 /* 0x96b9: direction toward muncher and Manhattan distance */
@@ -180,10 +178,17 @@ void troggle_spawn_init_8416(int idx) {
     Job *j = job_find(idx);
     if (j) { j->arg = 2; j->event_mask = 2; j->reload = 90; j->count = 90; }
     game_set_hide_level(1);
+    /* 0x9c0c..0x9c59: if job 5 already exists only restart its 90-tick
+       countdown; raising event 5 happens only when the job is first added. */
+    Job *restore = job_find(5);
+    if (restore) {
+        restore->reload = 90;
+        restore->count = 90;
+    } else {
+        job_add(5, 3, 0, 2, 90, 90, 0);
+        set_event(5, 1);
+    }
     sound_event(3); /* 0x9c60: warned Troggle begins edge entry */
-    set_event(5, 1);
-    /* schedule 90-tick level-label restore job id5 (handler3) */
-    job_add(5, 3, 0, 2, 90, 90, 0);
 }
 
 /* 0x9b16: troggle arrived in a cell */
@@ -338,6 +343,12 @@ int overlap_troggle_cell_8277(int cell, int idx) {
         default: return (e->x - e->tx) > 24;
         }
     } else if (e->target_cell == cell) {
+        /* 0x8368..0x838c: target-cell branch raises DS:61bc when the muncher
+           currently occupies or targets the troggle's current cell, before
+           the directional geometry test. */
+        Entity *m = &g_game.entities[0];
+        if (m->cell == e->cell || m->target_cell == e->cell)
+            game_set_muncher_redraw(1);
         switch (e->dir_mode) {
         case 0: return (e->y - e->ty) < 15;
         case 1: return (e->tx - e->x) < 24;

@@ -702,14 +702,16 @@ static void test_c_transition_integration(void)
     check_i32("palette entry0 still menu black before phase 2",
               g_pal[2], 0);
 
-    /* Frame 15 fills the screen with cyan. */
-    for (int f = 0; f < 15; f++) {
+    /* Original 2-unit effect delay (~19.77 ms/frame) at 60 Hz: 16 wipe
+       frames take 19 port updates; after 18 the last cyan frame is shown. */
+    for (int f = 0; f < 18; f++) {
         game_update(1);
         game_draw();
     }
     check_i32("board wipe last cyan frame", g_fb[100 * SCREEN_W + 100], 11);
     check_i32("board wipe phase2 not yet begun", g_game_entry_wipe, 1);
-    check_i32("transition active through frame15", gfx_transition_active(), 1);
+    check_i32("transition active through last cyan frame",
+              gfx_transition_active(), 1);
 
     /* Next update ends phase 1, sets DAC entry 0 dark blue, starts phase 2. */
     game_update(1);
@@ -724,11 +726,12 @@ static void test_c_transition_integration(void)
     check_i32("phase2 edge still cyan", g_fb[50 * SCREEN_W + 5], 11);
     check_i32("phase2 corner still cyan", g_fb[0], 11);
 
-    for (int f = 0; f < 15; f++) {
+    for (int f = 0; f < 18; f++) {
         game_update(1);
         game_draw();
     }
-    check_i32("phase2 transition active on frame15", gfx_transition_active(), 1);
+    check_i32("phase2 transition active on frame15",
+              gfx_transition_active(), 1);
     game_update(1);
     game_draw();
     check_i32("board entry transition completed", g_game_entry_wipe, 0);
@@ -754,7 +757,7 @@ static void test_c_transition_integration(void)
     check_i32("cutscene cyan frame0 centre old",
               g_fb[100 * SCREEN_W + 100],
               0x50 + ((100 * SCREEN_W + 100) % 21));
-    for (int f = 0; f < 15; f++) {
+    for (int f = 0; f < 18; f++) {
         game_update(1);
         game_draw();
         check_i32("cutscene still cyan wipe", g_scene_phase, SCENE_CYAN_WIPE);
@@ -763,7 +766,7 @@ static void test_c_transition_integration(void)
     check_i32("cutscene cyan filled", g_fb[100 * SCREEN_W + 100], 11);
     game_update(1);
     check_i32("cutscene cyan hold phase", g_scene_phase, SCENE_CYAN_HOLD);
-    check_i32("cutscene cyan hold timer", g_scene_timer, 31);
+    check_i32("cutscene cyan hold timer", g_scene_timer, orig_ticks_to_60hz(16));
     game_draw();
     check_i32("cutscene hold solid cyan", g_fb[100 * SCREEN_W + 100], 11);
 
@@ -772,7 +775,8 @@ static void test_c_transition_integration(void)
         game_update(1);
         hold_updates++;
     }
-    check_i32("cutscene 15-tick hold updates", hold_updates, 31);
+    check_i32("cutscene 15-tick wait (16 tick transitions)",
+              hold_updates, orig_ticks_to_60hz(16));
     check_i32("cutscene white wipe phase", g_scene_phase, SCENE_WHITE_WIPE);
     check_i32("cutscene white wipe active", gfx_transition_active(), 1);
     game_draw();
@@ -782,7 +786,7 @@ static void test_c_transition_integration(void)
     check_i32("cutscene white frame0 centre revealed",
               g_fb[100 * SCREEN_W + 160], 0);
     check_i32("cutscene white frame0 corner cyan", g_fb[0], 11);
-    for (int f = 0; f < 15; f++) {
+    for (int f = 0; f < 18; f++) {
         game_update(1);
         game_draw();
         check_i32("cutscene still white wipe", g_scene_phase, SCENE_WHITE_WIPE);
@@ -881,14 +885,14 @@ static void test_c_level_clear_cartoon_cycle(void)
     game_update(1);
     check_i32("teardown entered sound wait",
               g_scene_phase, SCENE_SOUND_WAIT);
-    check_i32("sound wait timer = 15 original ticks",
-              g_scene_timer, orig_ticks_to_60hz(15));
+    check_i32("sound wait timer = 15-tick wait (16 transitions)",
+              g_scene_timer, orig_ticks_to_60hz(16));
     int sound_wait = 0;
     while (sound_wait < 100 && g_scene_active) {
         game_update(1);
         sound_wait++;
     }
-    check_i32("sound wait updates", sound_wait, orig_ticks_to_60hz(15));
+    check_i32("sound wait updates", sound_wait, orig_ticks_to_60hz(16));
     check_i32("cartoon finished and scene freed", g_scene_active, 0);
     check_i32("cartoon order advanced", g_cartoon_order_index, 1);
     check_i32("next level started", g_game.level, 4);
@@ -905,7 +909,7 @@ static void test_c_level_clear_cartoon_cycle(void)
         wipe_frames++;
     }
     check_i32("next level board-entry wipe completes", g_game_entry_wipe, 0);
-    check_i32("next level board-entry wipe frames", wipe_frames, 33);
+    check_i32("next level board-entry wipe frames", wipe_frames, 39);
 }
 
 /* Verify the complete attract/demo screen-action cycle (action 2 board ->
@@ -937,21 +941,21 @@ static void test_c_attract_full_cycle(void)
     }
     check_i32("demo entry wipe completed", g_game_entry_wipe, 0);
     check_i32("demo entry wipe inactive", gfx_transition_active(), 0);
-    check_i32("demo entry wipe frame count", frames, 33);
+    check_i32("demo entry wipe frame count", frames, 39);
 
     /* Board-complete path calls 0x88b2 directly: 15-tick hold, no modal. */
     memset(g_game.cell_value, 0, sizeof(g_game.cell_value));
     board_clear_check_a183();
     check_i32("demo board complete phase", game_attract_phase(), ATTRACT_BOARD_HOLD);
-    check_i32("demo board hold timer 15 ticks", game_attract_timer(),
-              orig_ticks_to_60hz(15));
+    check_i32("demo board hold timer 15-tick wait", game_attract_timer(),
+              orig_ticks_to_60hz(16));
     int hold = 0;
     while (game_attract_phase() == ATTRACT_BOARD_HOLD && hold < 100) {
         game_update(1);
         game_draw();
         hold++;
     }
-    check_i32("demo 15-tick hold frames", hold, orig_ticks_to_60hz(15));
+    check_i32("demo 15-tick wait frames", hold, orig_ticks_to_60hz(16));
     check_i32("demo entered cyan hall wipe",
               game_attract_phase(), ATTRACT_WIPE_HALL_CYAN);
     check_i32("cyan hall wipe active", gfx_transition_active(), 1);
@@ -964,7 +968,7 @@ static void test_c_attract_full_cycle(void)
         game_draw();
         wipe_out++;
     }
-    check_i32("cyan hall wipe frames", wipe_out, 16);
+    check_i32("cyan hall wipe frames", wipe_out, 19);
     check_i32("demo entered black hall wipe",
               game_attract_phase(), ATTRACT_WIPE_HALL_BLACK);
     check_i32("black hall wipe active", gfx_transition_active(), 1);
@@ -977,7 +981,7 @@ static void test_c_attract_full_cycle(void)
         game_draw();
         wipe_out++;
     }
-    check_i32("black hall wipe frames", wipe_out, 16);
+    check_i32("black hall wipe frames", wipe_out, 19);
     check_i32("demo entered hall phase", game_attract_phase(), ATTRACT_HALL);
     check_i32("hall timer 450 ticks", game_attract_timer(),
               orig_ticks_to_60hz(450));
@@ -1001,7 +1005,7 @@ static void test_c_attract_full_cycle(void)
         game_draw();
         wipe_out++;
     }
-    check_i32("splash cyan wipe frames", wipe_out, 16);
+    check_i32("splash cyan wipe frames", wipe_out, 19);
     check_i32("demo entered splash black wipe",
               game_attract_phase(), ATTRACT_WIPE_SPLASH_BLACK);
     check_i32("splash black wipe active", gfx_transition_active(), 1);
@@ -1014,7 +1018,7 @@ static void test_c_attract_full_cycle(void)
         game_draw();
         wipe_out++;
     }
-    check_i32("splash black wipe frames", wipe_out, 16);
+    check_i32("splash black wipe frames", wipe_out, 19);
     check_i32("demo entered splash phase", game_attract_phase(), ATTRACT_SPLASH);
     check_i32("splash timer 450 ticks", game_attract_timer(),
               orig_ticks_to_60hz(450));
@@ -1037,7 +1041,7 @@ static void test_c_attract_full_cycle(void)
         game_draw();
         frames++;
     }
-    check_i32("demo next board entry wipe frames", frames, 33);
+    check_i32("demo next board entry wipe frames", frames, 39);
     check_i32("demo next board active", game_attract_active(), 1);
 
     /* Wrong/eaten modal path holds the modal 150 original ticks, then runs
@@ -1058,12 +1062,80 @@ static void test_c_attract_full_cycle(void)
     check_i32("demo modal cleared", game_msg_modal_active(), 0);
     check_i32("demo feedback -> board hold",
               game_attract_phase(), ATTRACT_BOARD_HOLD);
-    check_i32("demo post-feedback hold 15 ticks", game_attract_timer(),
-              orig_ticks_to_60hz(15));
+    check_i32("demo post-feedback hold 15-tick wait", game_attract_timer(),
+              orig_ticks_to_60hz(16));
     game_attract_stop();
     gfx_transition_cancel();
     g_game_entry_wipe = 0;
     g_game_entry_wipe_fresh = 0;
+}
+
+static void test_c_audit_fixes(void)
+{
+    g_case = "c_audit_fixes";
+
+    /* CPU speed detection threshold (0xc9ad): fast hosts get 8/6 px speeds. */
+    g_speed_detected = 0;
+    g_speed_x = 12;
+    g_speed_y = 10;
+    detect_cpu_speed();
+    check_i32("fast host CPU speed selects 8/6",
+              g_speed_x == 8 && g_speed_y == 6, 1);
+    g_speed_x = 12;
+    g_speed_y = 10;
+
+    /* mark_cell with cell -1 touches DS:5a3b and event 3. */
+    memset(&g_game, 0, sizeof(g_game));
+    events_reset();
+    mark_cell_a15d(-1);
+    check_i32("mark_cell(-1) touches cell29 high byte",
+              (g_game.cell_value[NCELLS - 1] & 0x2000) != 0, 1);
+    check_i32("mark_cell(-1) raises event 3", event_get(3), 1);
+
+    /* Species cell effects have no dirty/event side effects (0x81de). */
+    memset(&g_game, 0, sizeof(g_game));
+    g_game.entities[1].species = 4; /* assistus clears cell value */
+    g_game.entities[1].cell = 0;
+    g_game.cell_value[0] = 77;
+    g_game.cell_flags[0] = 0x40;
+    events_reset();
+    species_cell_effect_81de(1);
+    check_i32("assistus clears cell value", g_game.cell_value[0], 0);
+    check_i32("species effect leaves cell flags", g_game.cell_flags[0], 0x40);
+    check_i32("species effect does not raise event 3", event_get(3), 0);
+
+    /* Troggle spawn raises event 5 only when job 5 is first added. */
+    memset(&g_game, 0, sizeof(g_game));
+    jobs_reset();
+    events_reset();
+    troggle_spawn_init_8416(1);
+    check_i32("first troggle spawn creates job5", job_find(5) != NULL, 1);
+    check_i32("first troggle spawn raises event5", event_get(5), 1);
+    set_event(5, 0);
+    troggle_spawn_init_8416(2);
+    check_i32("second troggle spawn keeps job5", job_find(5) != NULL, 1);
+    check_i32("second troggle spawn does not raise event5",
+              event_get(5), 0);
+    jobs_reset();
+    events_reset();
+
+    /* Job handler 3 raises event 5 rather than clearing it (0x9917). */
+    job_add(5, 3, 0, 2, 1, 1, 0);
+    scheduler_tick();
+    check_i32("job5 completion raises event5", event_get(5), 1);
+    check_i32("job5 completion removes job", job_find(5) == NULL, 1);
+
+    /* Score over 1,000,000 is not clamped in add_score (0x7e7a). */
+    memset(&g_game, 0, sizeof(g_game));
+    g_game.level = 1;
+    g_game.score = 999996u;
+    add_score_original();
+    check_i32("score not clamped by add_score", g_game.score, 1000001u);
+    check_i32("perfect score enters game over", g_game.game_over, 1);
+    g_game.selected_mode = 0;
+    ui_enter_name_entry();
+    check_i32("name entry clamps score to 1,000,000", g_game.score, 1000000u);
+    g_state = ST_TITLE;
 }
 
 int main(int argc, char **argv)
@@ -1087,6 +1159,7 @@ int main(int argc, char **argv)
     test_c_transition_integration();
     test_c_level_clear_cartoon_cycle();
     test_c_attract_full_cycle();
+    test_c_audit_fixes();
     if (g_failures) {
         fprintf(stderr, "%d/%d checks failed\n", g_failures, g_checks);
         return 1;

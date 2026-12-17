@@ -18,6 +18,7 @@ static int g_attract_wipe_frame;
 static int g_attract_wipe_collision;
 static int g_attract_wipe_steps;
 static double g_attract_tick_accum;
+static int g_attract_exit_timer;
 
 #define ORIGINAL_TICKS_PER_SECOND (1193182.0 / (1365.0 * 30.0))
 
@@ -70,6 +71,7 @@ void attract_controller_85c1(void) {
 
 static void game_start_demo_internal(int first_board) {
     g_attract_splash_sound13_pending = 0;
+    g_attract_exit_timer = 0;
     if (first_board) sound_stop_all();
     memset(&g_game, 0, sizeof(g_game));
     g_attract_active = 1;
@@ -117,7 +119,12 @@ int game_attract_wants_score(void) {
 int game_attract_phase(void) { return g_attract_phase; }
 int game_attract_wipe_frame(void) { return g_attract_wipe_frame; }
 int game_attract_timer(void) { return g_attract_timer; }
-void game_attract_stop(void) { g_attract_active = 0; }
+void game_attract_stop(void) { g_attract_active = 0; g_attract_exit_timer = 0; }
+void attract_request_exit(void) {
+    if (g_attract_active && g_attract_exit_timer == 0)
+        g_attract_exit_timer = orig_ticks_to_60hz(16);
+}
+int attract_exit_pending(void) { return g_attract_exit_timer > 0; }
 void attract_board_complete(void) {
     if (g_attract_phase == ATTRACT_BOARD)
         attract_begin_hall_transition(0);
@@ -129,10 +136,24 @@ static void attract_begin_hall_transition(int collision) {
        0x1243e -> 0x10d2:0x223(15), holding the terminal board for 15
        original PIT ticks before the cyan/black wipes. */
     g_attract_phase = ATTRACT_BOARD_HOLD;
-    g_attract_timer = orig_ticks_to_60hz(15);
+    /* 0x1243e -> 0x10d2:0x223(15) waits until the public PIT clock is
+       strictly past start+15, i.e. 16 tick transitions. */
+    g_attract_timer = orig_ticks_to_60hz(16);
 }
 
 void attract_update(int ticks) {
+    if (g_attract_exit_timer > 0) {
+        g_attract_exit_timer -= ticks;
+        if (g_attract_exit_timer > 0) return;
+        /* 0xd27c -> 0x1243e: 15-tick wait (16 transitions), clear events,
+           then action 7 main menu. */
+        g_attract_exit_timer = 0;
+        g_attract_active = 0;
+        g_attract_phase = ATTRACT_BOARD;
+        events_reset();
+        ui_enter_menu();
+        return;
+    }
     for (int tick = 0; tick < ticks; tick++) {
         switch (g_attract_phase) {
         case ATTRACT_BOARD: {
@@ -169,7 +190,7 @@ void attract_update(int ticks) {
                 /* 0x88b2 schedules screen action 3 after the modal's 150
                    tick bypass wait. */
                 g_attract_phase = ATTRACT_BOARD_HOLD;
-                g_attract_timer = orig_ticks_to_60hz(15);
+                g_attract_timer = orig_ticks_to_60hz(16);
             }
             break;
         case ATTRACT_BOARD_HOLD:

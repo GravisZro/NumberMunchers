@@ -263,9 +263,8 @@ static void draw_game_modal(uint8_t white) {
     game_get_render_state(&st);
     int base = st.attract_active ? 0x5d : 0x58; /* 93 vs 88 */
     /* 0x10582 / 0x109e3: clear the explanation-window rectangle (21,87)-(307,115)
-       before drawing the modal text. */
+       with a black bar before drawing the modal text; no outline is drawn. */
     gfx_fill_rect(21, 87, 307, 115, 0);
-    gfx_rect(21, 87, 307, 115, white);
     if (st.msg_kind == 1) {
         static const char *excl[5] = {"Yikes", "Oops", "Aargh", "Oh, Oh", "Rats"};
         int ei = st.msg_excl;
@@ -380,6 +379,7 @@ static void game_draw_board_scene(int attract, int entry_wipe_stage) {
 
     /* Muncher first, then troggles in original draw order */
     draw_entity_11f26(&g_game.entities[0], st.speed_x, st.speed_y);
+    game_set_muncher_redraw(0); /* 0x11247: cleared after muncher redraw */
     for (int i = 0; i < troggle_get_count(); i++) {
         int idx = troggle_get_order(i);
         if (idx >= 1 && idx <= MAX_TROGGLES)
@@ -409,9 +409,11 @@ static void game_draw_board_scene(int attract, int entry_wipe_stage) {
     }
 
     if (st.hide_level) {
-        /* 0x11869: left-edge vertical "Troggle!" banner */
+        /* 0x11869: left-edge vertical "Troggle!" banner: outline rectangle
+           (0,62)-(15,136), then "Trogg" at y=67 and "le!" at y=108. */
         gfx_rect(0, 62, 15, 136, white);
-        draw_vertical_text(5, 67, "Troggle!", white);
+        draw_vertical_text(5, 67, "Trogg", white);
+        draw_vertical_text(5, 108, "le!", white);
     }
     if (g_game.paused) {
         /* 0x11df6: left-edge vertical "Time out" banner */

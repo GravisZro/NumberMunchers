@@ -122,6 +122,9 @@ static int execute_thread(SceneScript *s, SceneThread *t) {
             if (duration == 0) {
                 t->actor.x = t->movement_target_x;
                 t->actor.y = t->movement_target_y;
+                /* 0x6b15..0x6bfd: zero-duration movement still updates the
+                   bounding rectangle and marks the thread dirty. */
+                t->dirty = 1;
                 break;
             }
             t->movement_fixed_x = (int32_t)(t->actor.x * 65536);

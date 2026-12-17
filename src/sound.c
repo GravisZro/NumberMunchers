@@ -1133,17 +1133,15 @@ void sound_event(int id) {
 }
 
 void sound_toggle_speaker(void) {
-    /* Original 0xd214: switching to PC speaker with music on retires all
-       channels; switching back only restarts the demo score in state 2
-       (this reconstruction has no attract demo, so nothing restarts here). */
+    /* Original 0xd214: switching to PC speaker retires all channels whenever
+       the sound driver is loaded (independent of the music flag); switching
+       back only restarts the demo score in state 2 (handled by main.c). */
     if (!g_speaker_effects) {
         g_speaker_effects = 1;
-        if (g_music_enabled) {
-            if (g_dev) {
-                SDL_LockAudioDevice(g_dev);
-                apply_driver_stop_locked();
-                SDL_UnlockAudioDevice(g_dev);
-            }
+        if (g_dev) {
+            SDL_LockAudioDevice(g_dev);
+            apply_driver_stop_locked();
+            SDL_UnlockAudioDevice(g_dev);
         }
     } else {
         g_speaker_effects = 0;

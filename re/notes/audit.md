@@ -356,3 +356,24 @@ clicks.
   name entry, play again.
 - Cutscene SCPT VM, thread orders, retained-surface rendering and ADLI music
   (`src/scene.c`, `src/game.c`, `src/sound.c`).
+
+## Follow-up complete audit pass (2026-12-17)
+
+A second full source-vs-disassembly audit was performed over all gameplay,
+data, input, sound, UI, graphics, scene, and transition code.  The concrete
+mismatches found and corrected are listed in `re/notes/port_modules.md`
+("Complete source-vs-original audit pass").  Highlights: inverted CPU-speed
+threshold, prime composite-decoy interval, scheduler/job event flags, troggle
+species/dirty/overlap side effects, event queue semantics, Alt+P shutdown,
+digit-arrow aliases and key repeat, cutscene sound-stop ordering and strict
+15-tick waits, original PCX Effects calibrated frame delay, menu/options
+selection preservation, Set Content no-games modal and mask navigation,
+text-input Left/Home editing, title/demo exit dwell, attract 900-tick idle
+timeout, modal/Troggle/info/scene drawing fixes, and score-clamp timing.
+
+Residual known non-1:1 areas are platform/diagnostic paths rather than core
+gameplay: malformed-config error dialogs and DOS command-line `.cfg` argument
+selection, plus the unused scene opcode `0xfe` callback and effect-9 timer
+seeding.  All CTest suites, selftest, UI oracle (70 screens), cutscene oracle
+(48,501 checks), PCX Effects oracle (16,164 checks), and UI white-box suite
+(668 checks) pass.

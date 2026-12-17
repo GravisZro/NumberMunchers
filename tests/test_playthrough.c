@@ -509,7 +509,6 @@ static void ref_draw_modal(RefFb *fb)
     const uint8_t white = 3;
     int base = rd8_ds(DS_DEMO_FLAG) ? 0x5d : 0x58;
     ref_fill(fb, 21, 87, 307, 115, 0);
-    ref_rect(fb, 21, 87, 307, 115, white);
     if (is_eaten) {
         static const char *excl[5] = {
             "Yikes", "Oops", "Aargh", "Oh, Oh", "Rats"
@@ -684,7 +683,8 @@ static void ref_draw_board(RefFb *fb)
     }
     if (rds16_ds(DS_HIDE_LEVEL)) {
         ref_rect(fb, 0, 62, 15, 136, white);
-        ref_vertical_text(fb, 5, 67, "Troggle!", white);
+        ref_vertical_text(fb, 5, 67, "Trogg", white);
+        ref_vertical_text(fb, 5, 108, "le!", white);
     }
     (void)st;
 

@@ -75,14 +75,21 @@ static void muncher_idle_9aa1(void);
 static int g_speed_x = 12;
 static int g_speed_y = 10;
 static int g_speed_detected;
+/* Original redraw/input bookkeeping side effects (DS:61bc, DS:17fe). */
+static int g_muncher_redraw_61bc;
+static int g_input_ready_17fe = 1;
+void game_set_muncher_redraw(int v) { g_muncher_redraw_61bc = v; }
+int  game_muncher_redraw(void) { return g_muncher_redraw_61bc; }
+void game_set_input_ready(int v) { g_input_ready_17fe = v; }
+int  game_input_ready(void) { return g_input_ready_17fe; }
 /* Fractional accumulator that advances gameplay scheduler jobs at the
    original public PIT tick rate (~29.1375 Hz) while game_update runs at the
    port's fixed 60 Hz frame clock. */
 static double g_orig_tick_accum;
 
 /* 0xc9ad CPU speed detection: count a tight loop over three public PIT ticks.
-   Fast machines get 12/10 px movement speeds; machines below the original
-   200-iteration threshold get 8/6. */
+   Fast machines (>= 200 iterations) get 8/6 px movement speeds; slower
+   machines below the 200-iteration threshold get 12/10. */
 static void detect_cpu_speed(void) {
     if (g_speed_detected) return;
     g_speed_detected = 1;
@@ -91,8 +98,8 @@ static void detect_cpu_speed(void) {
     const double dur = 3.0 / ORIGINAL_TICKS_PER_SECOND;
     while ((double)(clock() - start) / (double)CLOCKS_PER_SEC < dur)
         spins++;
-    if (spins < 200) { g_speed_x = 8; g_speed_y = 6; }
-    else { g_speed_x = 12; g_speed_y = 10; }
+    if (spins < 200) { g_speed_x = 12; g_speed_y = 10; }
+    else { g_speed_x = 8; g_speed_y = 6; }
 }
 
 void game_set_hide_level(int v) { g_hide_level = v; }
@@ -147,6 +154,18 @@ void game_get_render_state(GameRenderState *state) {
 
 /* 0xa15d: mark cell dirty */
 void mark_cell_a15d(int cell) {
+    if (cell == -1) {
+        /* Original 0xa15d computes DS:0x5a3c + cell without bounds checks.
+           For cell -1 this addresses DS:0x5a3b (high byte of cell 29 value). */
+        int v = g_game.cell_value[NCELLS - 1];
+        if (!(v & 0x8000)) {
+            uint16_t u = (uint16_t)v;
+            u |= 0x2000;
+            g_game.cell_value[NCELLS - 1] = (int)(int16_t)u;
+        }
+        set_event(3, 1);
+        return;
+    }
     if (cell < 0 || cell >= NCELLS) return;
     if (!(g_game.cell_flags[cell] & 0x80))
         g_game.cell_flags[cell] |= 0x20;
@@ -281,6 +300,9 @@ static void muncher_move_update_94e6(void) {
     for (int i = 1; i <= troggle_get_count(); i++) {
         Entity *t = &g_game.entities[i];
         if (!t->active) continue;
+        /* 0x953e..0x9557: only test troggles whose target is unset or equal
+           to the muncher's current cell. */
+        if (t->target_cell != -1 && t->target_cell != mcell) continue;
         if (overlap_troggle_cell_8277(mcell, i)) {
             Job *mj = job_find(4);
             if (mj) mj->arg = 6;
@@ -308,6 +330,7 @@ static void muncher_move_update_94e6(void) {
             default: dir = 3; break;
             }
             muncher_move_8bba(dir);
+            game_set_input_ready(1); /* 0x95d8 */
         }
     }
 }
@@ -355,7 +378,9 @@ static void muncher_idle_9aa1(void) {
     }
     Entity *m = &g_game.entities[0];
     m->frame = 15;
+    game_set_muncher_redraw(1); /* 0x9ada */
     mark_cell_a15d(m->cell);
+    game_set_input_ready(1);    /* 0x9ae9 */
 }
 
 /* 0x8bba: begin muncher move */
@@ -391,6 +416,7 @@ static void muncher_move_8bba(int dir) {
         mj->reload = 1;
         mj->count = 1;
     }
+    game_set_input_ready(0); /* 0x8cb9 */
 }
 
 /* 0x9b16/0x9a3e: HUD icon state + redraw event */
@@ -411,9 +437,10 @@ void game_icon_update_9a3e(int state) { set_icon_state_9a3e(state); }
 /* Original 0x88b2 game-over/attract completion entry.  The demo path is
    handled by attract_update in C; normal game over proceeds to UI. */
 void game_game_over_88b2(void) {
-    if (game_attract_active()) return;
     g_game.game_over = 1;
-    g_game.game_over_timer = 90;
+    /* Demo mode schedules action 3 through the action dispatcher; the C
+       attract controller follows its own 150/15-tick transition timer. */
+    if (!game_attract_active()) g_game.game_over_timer = 90;
 }
 
 /* 0x8a31: munch the cell under the muncher */
@@ -455,9 +482,9 @@ static void add_score_original(void) {
         g_game.score += 75;
     set_event(4, 1);
     if (g_game.score >= 1000000u) {
-        g_game.score = 1000000u;
-        g_game.game_over = 1;
-        g_game.game_over_timer = 90;
+        /* 0x7edf jumps to the game-over action without clamping the score;
+           the 1,000,000 clamp occurs later when entering name entry. */
+        game_game_over_88b2();
         return;
     }
     int extra = 0;
@@ -478,7 +505,7 @@ void kill_muncher(int wrong) {
     m->target_cell = -1;
     m->moving = 0;
     set_job_extra(4, dead_cell);
-    if (dead_cell >= 0) mark_cell_a15d(dead_cell);
+    mark_cell_a15d(dead_cell); /* 0x928b always marks, even for cell -1 */
     set_icon_state_9a3e(3);
     g_game.lives--;
     if (g_game.lives >= 0) {
@@ -514,6 +541,7 @@ static void muncher_spawn_95e3(void) {
     m->y = m->ty = cell_y(cell);
     m->frame = 15;
     m->moving = 0;
+    game_set_muncher_redraw(1); /* 0x9697 */
     mark_cell_a15d(cell);
     input_clear();
     Job *mj = job_find(4);
@@ -562,7 +590,10 @@ static void munch_completion_93a9(void) {
         g_game.message_timer = 0;
         g_game.message[0] = 0;
         set_icon_state_9a3e(3);
-        if (g_game.lives < 0) game_game_over_88b2();
+        /* 0x9422..0x942e: normal game over on lives < 0; demo also queues
+           the terminal action for any wrong/eaten munch. */
+        if (g_game.lives < 0 || game_attract_active())
+            game_game_over_88b2();
     }
 }
 
@@ -887,15 +918,16 @@ static int load_scene_resources(int scene_idx) {
     g_scene_index = scene_idx;
     g_scene_accum = 0.0;
     scene_reset_surface();
-    /* 0x0f33d / 0x0f4b3: stop channels, load the scene ADLI/PSND bank and set
-       DS:138a=1 for the duration of the scene. */
-    sound_stop_all();
+    /* 0x0f4b3: load the scene ADLI/PSND bank and set DS:138a=1 for the
+       duration of the scene (sound_stop_all is done before the 15-tick wait
+       in 0x0f33d, not here). */
     sound_set_adli_bank(11 + g_scene_index);
     sound_set_scene_bank_active(1);
     return 1;
 }
 
 static int load_scene_script(int scene_idx) {
+    sound_stop_all(); /* 0x0f340 */
     if (!load_scene_resources(scene_idx)) return 0;
     g_scene_active = 1;
     g_scene_phase = SCENE_PLAY;
@@ -962,7 +994,7 @@ void game_update(int ticks) {
         g_game_entry_wipe_fresh = 0;
         return;
     }
-    gfx_transition_advance_ticks(ticks);
+    gfx_transition_advance_60hz(ticks);
     if (g_game_entry_wipe) {
         if (!gfx_transition_active()) {
             if (g_game_entry_wipe == 1) {
@@ -979,8 +1011,12 @@ void game_update(int ticks) {
         switch (g_scene_phase) {
         case SCENE_CYAN_WIPE:
             if (!gfx_transition_active()) {
+                /* 0x0f33d: stop audio, then wait 15 public ticks before
+                   loading scene resources/bank. */
+                sound_stop_all();
                 g_scene_phase = SCENE_CYAN_HOLD;
-                g_scene_timer = orig_ticks_to_60hz(15);
+                /* wait(15) completes on the 16th tick transition. */
+                g_scene_timer = orig_ticks_to_60hz(16);
             }
             return;
         case SCENE_CYAN_HOLD:
@@ -1014,7 +1050,7 @@ void game_update(int ticks) {
             /* 0xf490..0xf49e: stop sound and wait 15 public ticks. */
             sound_stop_all();
             g_scene_phase = SCENE_SOUND_WAIT;
-            g_scene_timer = orig_ticks_to_60hz(15);
+            g_scene_timer = orig_ticks_to_60hz(16);
             return;
         case SCENE_SOUND_WAIT:
             g_scene_timer -= ticks;
@@ -1162,12 +1198,13 @@ void game_key(int key) {
         return;
     }
     if (game_attract_active()) {
-        /* Any key exits the demo back to the title/main menu and retires its
-           resident score with GSND 0 (original 0x10d20). */
-        game_attract_stop();
+        /* 0xd27c..0xd28b: any key stops sound immediately, then action
+           exit waits the 15-tick helper (16 transitions) before the main
+           menu action 7 replaces the demo. */
+        if (attract_exit_pending()) return;
         g_msg_modal = 0;
         sound_stop_all();
-        ui_enter_menu();
+        attract_request_exit();
         return;
     }
     if (g_msg_modal) {
@@ -1217,6 +1254,12 @@ void game_key(int key) {
     case 'k': case 'K': k = 'K'; break;
     case 'm': case 'M': case 'z': case 'Z': k = 'M'; break;
     case 'j': case 'J': k = 'J'; break;
+    /* Original 0xd0ec dispatcher also maps top-row/keypad digits
+       2/4/6/8 to down/left/right/up arrow codes. */
+    case '2': k = 'M'; break;
+    case '4': k = 'J'; break;
+    case '6': k = 'K'; break;
+    case '8': k = 'I'; break;
     case K_SPACE: k = ' '; break;
     default: return;
     }

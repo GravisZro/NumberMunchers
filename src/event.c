@@ -5,10 +5,15 @@ static int g_input_queue[16];
 static int g_q_head, g_q_tail, g_q_count;
 static int g_input_pending;
 
-void input_clear(void) { g_q_head = g_q_tail = g_q_count = 0; g_input_pending = 0; }
+void input_clear(void) {
+    g_q_head = g_q_tail = g_q_count = 0;
+    g_event_flag[1] = 0;
+    g_input_pending = 0;
+}
 
 void input_push(int key) {
-    if (g_q_count >= 10) return;
+    /* Original ring buffer reserves one slot: at most 9 pending keys. */
+    if (g_q_count >= 9) return;
     g_input_queue[g_q_tail] = key;
     g_q_tail = (g_q_tail + 1) % 10;
     g_q_count++;
@@ -38,11 +43,16 @@ int input_pop(void) {
     g_q_head = (g_q_head + 1) % 10;
     g_q_count--;
     g_event_flag[1] = (g_q_count != 0);
+    /* pPopKey (0x168ac) re-arms the scheduler pending word while keys remain. */
+    if (g_q_count != 0) g_input_pending = 1;
     return k;
 }
 
 void set_event(int idx, int val) {
-    if (idx >= 0 && idx < 8) g_event_flag[idx] = val;
+    if (idx < 0 || idx >= 8) return;
+    g_event_flag[idx] = val;
+    /* pSetEvent (0x16963) sets DS:2bf2 for any nonzero event value. */
+    if (val != 0) g_input_pending = 1;
 }
 
 int event_get(int idx) {

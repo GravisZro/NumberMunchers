@@ -217,13 +217,17 @@ static int gen_ineq_result(int T, int rel, int want_valid) {
     }
 }
 
-/* 0x10151: composite number between prime_table[idx] and prime_table[idx+1] */
+/* 0x10151: composite number from primes[idx]+1 up to primes[idx+2]-2,
+   rejecting the prime at primes[idx+1]. */
 static int composite_between_primes(int idx) {
     int lo = (int)nm_primes[idx] + 1;
-    int hi = (int)nm_primes[idx + 1] - 1;
-    int span = hi - lo + 1;
-    if (span <= 0) return lo;
-    return lo + nm_rand(0, span);
+    int range = (int)nm_primes[idx + 2] - (int)nm_primes[idx] - 1;
+    if (range <= 0) return lo;
+    int v;
+    do {
+        v = lo + nm_rand(0, range);
+    } while (v == (int)nm_primes[idx + 1]);
+    return v;
 }
 
 /* 0xff53 prime decoy */

@@ -290,7 +290,7 @@ static void test_effect_case(const EffectCase *ec)
             }
             g_checks++;
             check_i32("active during frame", gfx_transition_active(), 1);
-            gfx_transition_advance_ticks(1);
+            gfx_transition_advance_frame();
             frame++;
             blit_idx = i + 1;
         }

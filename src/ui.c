@@ -68,6 +68,7 @@ static int g_ui_wipe_mode;
 static int g_ui_wipe_fresh;
 static int g_title_sound13_pending;
 int g_attract_splash_sound13_pending;
+static double g_title_exit_timer;
 /* Set Content working copy/dialog state (0x1489c / 0x141e4 / 0x15228). */
 static uint8_t g_content_backup[CFG_SIZE];
 static int g_content_dialog;      /* 0=table, 1=range, 2=maxmult, 3=other ops, 4=help */
@@ -92,6 +93,18 @@ static int g_erase_all_yes = 0;
 /* Hall-of-Fame name-entry message variant (0xc62e):
    1 = normal qualifier, 2 = new best score, 3 = perfect 1,000,000 score. */
 static int g_name_msg_kind = 1;
+/* Original DS:1532 remembers the last mode selected in action 7. */
+static int g_last_selected_mode = 0;
+/* Original DS:1cf6 + row*6 + col mask: which Set Content columns are active
+   for each row (columns 1..4 correspond to C cols Use/Range/Sequence/Other). */
+static const uint8_t g_content_active[6][4] = {
+    {1,1,1,1},
+    {1,1,1,0},
+    {1,1,0,0},
+    {1,1,1,1},
+    {1,1,1,1},
+    {1,0,0,0}
+};
 
 #define ERASE_SELECT_Y0 73
 #define ERASE_SELECT_STEP 11
@@ -314,10 +327,12 @@ void ui_init(void) {
     g_version_timer = 0.0;
     g_version_anim_step = 0;
     g_version_anim_accum = 0.0;
+    g_title_exit_timer = 0.0;
     g_menu_sel = 1;
     g_opt_sel = 1;
     g_mode_sel = 0;
     g_hof_sel = 0;
+    g_last_selected_mode = 0;
 }
 
 void ui_enter_title(void) {
@@ -325,6 +340,7 @@ void ui_enter_title(void) {
     g_attract_idle = 0.0;
     g_version_timer = 0.0;
     g_title_sound13_pending = 0;
+    g_title_exit_timer = 0.0;
     /* Action 1 setup at 0x1289d calls 0x1218:0x99f (cyan edge-in Wipe)
        then 0x1220d (black/index-0 centre-out Wipe) before drawing title. */
     if (g_last_draw_state != (AppState)-1) {
@@ -337,6 +353,14 @@ void ui_enter_title(void) {
 void ui_enter_menu(void) {
     g_state = ST_MENU;
     g_menu_sel = 1;
+    g_attract_idle = 0.0;
+}
+
+/* Returning to the main menu from one of its own sub-screens (Hall, Info,
+   Options/password prompt) preserves the highlighted item, matching the
+   menu loop at 0xe7e3. */
+static void ui_enter_menu_keep(void) {
+    g_state = ST_MENU;
     g_attract_idle = 0.0;
 }
 
@@ -359,7 +383,7 @@ void ui_update(double dt) {
             if (g_ui_trans_accum >= 1.0) {
                 int t = (int)g_ui_trans_accum;
                 g_ui_trans_accum -= t;
-                gfx_transition_advance_ticks(t);
+                gfx_transition_advance_60hz(t);
             }
             if (g_ui_wipe_mode && !gfx_transition_active()) {
                 if (g_ui_wipe_mode == 2) {
@@ -376,6 +400,14 @@ void ui_update(double dt) {
                 }
             }
         }
+    }
+    if (g_state == ST_TITLE && g_title_exit_timer > 0.0) {
+        if (dt > 0.0) g_title_exit_timer -= dt;
+        if (g_title_exit_timer <= 0.0) {
+            g_title_exit_timer = 0.0;
+            ui_enter_menu();
+        }
+        return;
     }
     if (g_state == ST_VERSION) {
         if (g_version_anim_step < VERSION_ANIM_STEPS - 1) {
@@ -399,8 +431,9 @@ void ui_update(double dt) {
         g_attract_idle = 0.0;
         return;
     }
-    if (dt > 0.0) g_attract_idle += dt;
-    if (g_attract_idle >= 30.0) {
+    /* Widget timeout constant 0x384 = 900 original public PIT ticks. */
+    if (dt > 0.0) g_attract_idle += dt * ORIGINAL_TICKS_PER_SECOND;
+    if (g_attract_idle >= 900.0) {
         g_attract_idle = 0.0;
         g_state = ST_GAME;
         game_start_demo();
@@ -447,6 +480,12 @@ void ui_enter_options(void) {
     g_state = ST_OPTIONS;
 }
 
+/* Returning from an Options sub-screen keeps the highlighted option, matching
+   the options loop at 0xedf1. */
+static void ui_enter_options_keep(void) {
+    g_state = ST_OPTIONS;
+}
+
 void ui_enter_option_difficulty(void) {
     g_opt_sub_sel = cfg_get_word(0x26);
     if (g_opt_sub_sel < 0 || g_opt_sub_sel > 10) g_opt_sub_sel = 0;
@@ -470,6 +509,14 @@ void ui_enter_option_erase(void) {
     g_erase_all_yes = 0;
     build_mode_list();
     g_opt_sub_sel = 0;
+    g_state = ST_OPT_ERASE;
+}
+
+static void ui_enter_option_erase_keep(void) {
+    g_erase_confirm = 0;
+    g_erase_target = -1;
+    g_erase_all_yes = 0;
+    build_mode_list();
     g_state = ST_OPT_ERASE;
 }
 
@@ -520,6 +567,7 @@ void ui_enter_option_calibrate(void) {
 }
 
 void ui_enter_name_entry(void) {
+    if (g_game.score > 1000000u) g_game.score = 1000000u;
     g_name_input[0] = 0;
     g_name_len = 0;
     g_state = ST_NAME_ENTRY;
@@ -738,12 +786,12 @@ static void draw_info(void) {
         if (!pcx) continue;
         int sx = ent->b, sy = ent->a;
         int left = x + 4, top = y + 1, right = x + 44, bottom = y + 29;
-        /* 0x120d2 -> 0x11f26 clips entity draws to the board rect using four
-           sequential independent clips (not else-if). */
+        /* 0x120d2 -> 0x11f26 clips entity draws to the board rect using an
+           else-if chain of four bounds tests. */
         if (left <= 0x14) { sx += 0x14 - left + 1; left = 0x15; }
-        if (top < 0x1a) { sy += 0x1a - top + 1; top = 0x1b; }
-        if (right > 0x134) right = 0x135;
-        if (bottom > 0xb0) bottom = 0xb1;
+        else if (top < 0x1a) { sy += 0x1a - top + 1; top = 0x1b; }
+        else if (right > 0x134) right = 0x135;
+        else if (bottom > 0xb0) bottom = 0xb1;
         if (left >= right || top >= bottom) continue;
         gfx_blit_pcx_region(pcx, sx, sy, left, top,
                             right - left + 1, bottom - top + 1);
@@ -1102,6 +1150,13 @@ static void draw_option_content(void) {
         "Press Enter to accept changes.\nEscape: Cancel changes");
     /* F1: Help at bottom-right (0x14aa5..0x14ae2) */
     gfx_draw_text(319 - 9 * 8, 190, "F1: Help ", ui_fg(), 8);
+    if (g_content_error == 3) {
+        draw_text_box(0xc3, 0, 3, 0, 3,
+            "\nYou have selected no games.     \n"
+            "Please select at least one game.\n");
+        draw_text_box(0x46, 0x0fff, 3, 0, 3,
+            "\nPress Space Bar to continue.\n");
+    }
 }
 
 static void draw_option_erase(void) {
@@ -1293,6 +1348,9 @@ static void name_entry_commit(void) {
 void game_finish_to_ui(void) {
     if (g_state != ST_GAME) return;
     if (g_game.aborted) { ui_enter_menu(); return; }
+    /* 0xc66b..0xc682: score is clamped to 1,000,000 when the name-entry /
+       Hall-of-Fame path starts. */
+    if (g_game.score > 1000000u) g_game.score = 1000000u;
     HofEntry list[HOF_MAX];
     int count = 0;
     hof_load_mode(g_game.selected_mode, list, &count);
@@ -1382,8 +1440,13 @@ static void apply_difficulty_preset(int d) {
 
 static void content_input_key(int key, int max_digits) {
     int n = (int)strlen(g_content_input);
-    if (key == K_BACKSPACE) {
+    if (key == K_BACKSPACE || key == K_LEFT) {
         if (n > 0) g_content_input[n - 1] = 0;
+        g_content_error = 0;
+        return;
+    }
+    if (key == K_HOME) {
+        g_content_input[0] = 0;
         g_content_error = 0;
         return;
     }
@@ -1449,8 +1512,11 @@ static void update_content_from_keys(int key) {
             return;
         }
         if (key == K_ENTER) {
+            /* The shared text input (0x1405c) ignores Enter while the field
+               is shorter than its minimum length 1. */
+            if (g_content_input[0] == 0) return;
             int v = atoi(g_content_input);
-            int ok = g_content_input[0] != 0 && v >= alo && v <= ahi;
+            int ok = v >= alo && v <= ahi;
             if (!ok) {
                 g_content_error = 1;
                 return;
@@ -1493,8 +1559,9 @@ static void update_content_from_keys(int key) {
             return;
         }
         if (key == K_ENTER) {
+            if (g_content_input[0] == 0) return;
             int v = atoi(g_content_input);
-            if (g_content_input[0] == 0 || v < 3 || v > 50) {
+            if (v < 3 || v > 50) {
                 g_content_error = 1;
             } else {
                 cfg_set_word(0x48, v);
@@ -1549,19 +1616,43 @@ static void update_content_from_keys(int key) {
     if (key == K_ESC) {
         /* 0x145ac cancel path restores the working copy from before entry. */
         memcpy(g_cfg, g_content_backup, CFG_SIZE);
-        ui_enter_options();
+        ui_enter_options_keep();
         return;
     }
     if (key == K_ENTER) {
-        /* 0x14c52: Enter accepts the working config and saves it. */
+        /* 0x14c52: Enter rejects a configuration with no games enabled
+           (0x14c7c modal), otherwise accepts/saves the working config. */
+        int enabled = 0;
+        for (int k = 0; k < 5; k++)
+            if (cfg_get_byte(0x28 + k)) enabled++;
+        if (enabled <= 0) {
+            g_content_error = 3;
+            return;
+        }
         ui_save_cfg();
-        ui_enter_options();
+        ui_enter_options_keep();
         return;
     }
-    if (key == K_UP) { g_content_row = (r + 5) % 6; return; }
-    if (key == K_DOWN) { g_content_row = (r + 1) % 6; return; }
-    if (key == K_LEFT) { g_content_col = (c + 3) % 4; return; }
-    if (key == K_RIGHT) { g_content_col = (c + 1) % 4; return; }
+    if (key == K_UP || key == K_DOWN) {
+        int d = (key == K_UP) ? -1 : 1;
+        int nr = r;
+        for (int k = 0; k < 6; k++) {
+            nr = (nr + d + 6) % 6;
+            if (g_content_active[nr][c]) break;
+        }
+        g_content_row = nr;
+        return;
+    }
+    if (key == K_LEFT || key == K_RIGHT) {
+        int d = (key == K_LEFT) ? -1 : 1;
+        int nc = c;
+        for (int k = 0; k < 4; k++) {
+            nc = (nc + d + 4) % 4;
+            if (g_content_active[r][nc]) break;
+        }
+        g_content_col = nc;
+        return;
+    }
     if (key == K_SPACE) {
         if (c == 0) {
             int v = cfg_get_byte(0x28 + r);
@@ -1621,8 +1712,11 @@ void ui_key(int key) {
         ui_enter_title();
         break;
     case ST_TITLE:
-        g_saved_palette[0] = g_saved_palette[0]; /* keep */
-        ui_enter_menu();
+        if (g_title_exit_timer > 0.0) break;
+        /* 0xd27c..0xd28b: title action (1) stops sound, runs the 15-tick
+           wait (16 transitions) then schedules main menu action 7. */
+        sound_stop_all();
+        g_title_exit_timer = 16.0 / ORIGINAL_TICKS_PER_SECOND;
         break;
     case ST_MENU:
         g_attract_idle = 0.0;
@@ -1678,7 +1772,7 @@ void ui_key(int key) {
                 g_info_cancel = 1; /* mark came from prompt */
                 ui_enter_info(6, 5, ST_MENU_PLAY_PROMPT);
             } else {
-                ui_enter_mode_select(0);
+                ui_enter_mode_select(g_last_selected_mode);
             }
         }
         break;
@@ -1687,6 +1781,7 @@ void ui_key(int key) {
         if (key == K_ENTER || key == K_SPACE) {
             if (g_mode_sel >= 0 && g_mode_sel < g_mode_count) {
                 int mode = g_mode_list[g_mode_sel];
+                g_last_selected_mode = mode;
                 cfg_set_word(0x15e, mode);
                 g_state = ST_GAME;
                 game_start(mode);
@@ -1704,7 +1799,7 @@ void ui_key(int key) {
             g_hof_highlight_mode = -1;
             ui_enter_hall(mode, 7);
         } else if (key == K_ESC) {
-            ui_enter_menu();
+            ui_enter_menu_keep();
         }
         break;
     case ST_HALL: {
@@ -1719,7 +1814,7 @@ void ui_key(int key) {
                 g_prompt_return = 0; /* Yes initially selected (0xc89e pushes 1) */
                 g_state = ST_PLAY_AGAIN;
             } else {
-                ui_enter_menu();
+                ui_enter_menu_keep();
             }
         }
         break;
@@ -1737,7 +1832,7 @@ void ui_key(int key) {
                 if (g_info_return_state == ST_MENU_PLAY_PROMPT) {
                     /* completed instructions -> proceed to mode select */
                     g_prompt_return = 1;
-                    ui_enter_mode_select(0);
+                    ui_enter_mode_select(g_last_selected_mode);
                 } else {
                     g_state = g_info_return_state;
                 }
@@ -1765,7 +1860,7 @@ void ui_key(int key) {
         }
         break;
     case ST_OPTIONS:
-        if (key == K_ESC) { ui_enter_menu(); break; }
+        if (key == K_ESC) { ui_enter_menu_keep(); break; }
         {
             int sel = g_opt_sel - 1;
             if (ui_list_nav_key(key, 6, &sel)) {
@@ -1797,8 +1892,8 @@ void ui_key(int key) {
         if (key == K_ENTER || key == K_SPACE) {
             apply_difficulty_preset(g_opt_sub_sel);
             ui_save_cfg();
-            ui_enter_options();
-        } else if (key == K_ESC) ui_enter_options();
+            ui_enter_options_keep();
+        } else if (key == K_ESC) ui_enter_options_keep();
         break;
     case ST_OPT_CONTENT:
         update_content_from_keys(key);
@@ -1821,7 +1916,7 @@ void ui_key(int key) {
                     ui_save_cfg();
                     g_erase_target = -1;
                     g_erase_all_yes = 0;
-                    ui_enter_options();
+                    ui_enter_options_keep();
                 } else {
                     g_erase_target = -1;
                     g_erase_all_yes = 0;
@@ -1837,12 +1932,12 @@ void ui_key(int key) {
                 g_erase_target = 99;
                 g_erase_all_yes = 0;
             }
-        } else if (key == K_ESC) ui_enter_options();
+        } else if (key == K_ESC) ui_enter_options_keep();
         break;
     case ST_OPT_ERASE_MODE:
         if (g_erase_entry_count == 0) {
             /* Empty HOF message is followed by a key wait and return. */
-            ui_enter_option_erase();
+            ui_enter_option_erase_keep();
         } else if (ui_list_nav_key(key, g_erase_entry_count,
                                    &g_erase_entry_sel)) {
             break;
@@ -1852,10 +1947,10 @@ void ui_key(int key) {
             hof_save_mode(g_erase_mode, g_erase_entries,
                           g_erase_entry_count);
             ui_save_cfg();
-            ui_enter_option_erase();
+            ui_enter_option_erase_keep();
         } else if (key == K_ESC) {
             /* Cancel discards the working list. */
-            ui_enter_option_erase();
+            ui_enter_option_erase_keep();
         }
         break;
     case ST_OPT_PASSWORD: {
@@ -1869,11 +1964,13 @@ void ui_key(int key) {
                 strcpy(g_pw_hint_draft, g_pw_old_hint);
                 ui_save_cfg();
             }
-            ui_enter_options();
+            ui_enter_options_keep();
             g_opt_sel = 4;
         } else if (key == K_BACKSPACE || key == K_LEFT) {
             size_t n = strlen(field);
             if (n > 0) field[n - 1] = 0;
+        } else if (key == K_HOME) {
+            field[0] = 0;
         } else if (key == K_ENTER) {
             if (!g_pw_editing_hint) {
                 if (g_pw_draft[0] == 0) {
@@ -1881,7 +1978,7 @@ void ui_key(int key) {
                     memset(g_cfg + 0x153, 0, 11);
                     memset(g_cfg + 0x53, 0, 51);
                     ui_save_cfg();
-                    ui_enter_options();
+                    ui_enter_options_keep();
                     g_opt_sel = 4;
                 } else {
                     g_pw_editing_hint = 1;
@@ -1890,7 +1987,7 @@ void ui_key(int key) {
                 cfg_set_string(0x153, g_pw_draft, 10);
                 cfg_set_string(0x53, g_pw_hint_draft, 50);
                 ui_save_cfg();
-                ui_enter_options();
+                ui_enter_options_keep();
                 g_opt_sel = 4;
             }
         }
@@ -1906,10 +2003,12 @@ void ui_key(int key) {
             break;
         }
         if (key == K_ESC) {
-            ui_enter_menu();
+            ui_enter_menu_keep();
         } else if (key == K_BACKSPACE || key == K_LEFT) {
             size_t n = strlen(g_pw_attempt);
             if (n > 0) g_pw_attempt[n - 1] = 0;
+        } else if (key == K_HOME) {
+            g_pw_attempt[0] = 0;
         } else if (key == K_ENTER) {
             char saved[11];
             cfg_get_string(0x153, saved, 10);
@@ -1936,7 +2035,7 @@ void ui_key(int key) {
     case ST_OPT_CALIBRATE: {
         /* 0xa7e:0x78a waits on ESC/Enter/Space only (DS:0x864). */
         if (key == K_ESC) {
-            ui_enter_options();
+            ui_enter_options_keep();
         } else if (key == K_SPACE || key == K_ENTER) {
             int ax = 0, ay = 0;
             nm_joy_axes(&ax, &ay);
@@ -1976,7 +2075,7 @@ void ui_key(int key) {
                 flags &= ~0x02;
                 cfg_set_byte(0x52, flags);
                 ui_save_cfg();
-                ui_enter_options();
+                ui_enter_options_keep();
             }
         }
         break;
@@ -1985,8 +2084,11 @@ void ui_key(int key) {
         game_key(key);
         break;
     case ST_NAME_ENTRY:
-        if (key == K_BACKSPACE) {
+        if (key == K_BACKSPACE || key == K_LEFT) {
             if (g_name_len > 0) g_name_input[--g_name_len] = 0;
+        } else if (key == K_HOME) {
+            g_name_len = 0;
+            g_name_input[0] = 0;
         } else if (key == K_ENTER || key == K_ESC) {
             /* 0xc62e always inserts the entry (empty/Esc input falls back to
                "The Unknown Muncher" rather than skipping the Hall). */
@@ -2067,6 +2169,7 @@ int ui_poll_joystick(void) {
 
     /* Direction repeat state machine (0x13483..0x1356e).  Original only
        runs it when 5aaa bits2/3 are clear and 0x17fe is set. */
+    if (!game_input_ready()) return 0;
     uint32_t now = g_ui_orig_ticks;
     uint32_t delay = (uint32_t)g_joy_repeat_delay;
     if (g_joy_next_time - delay > g_joy_last_time)
@@ -2228,7 +2331,7 @@ void ui_mouse_click(int x, int y) {
                 else if (x >= 128 && x < 190) col = 1;
                 else if (x >= 193 && x < 255) col = 2;
                 else if (x >= 263 && x <= 318) col = 3;
-                if (col >= 0) {
+                if (col >= 0 && g_content_active[r][col]) {
                     /* Generic 0xd430 table mouse path: different cell selects;
                        clicking the already-selected cell converts to Space. */
                     if (g_content_row == r && g_content_col == col)

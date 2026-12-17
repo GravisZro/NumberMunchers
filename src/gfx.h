@@ -42,7 +42,11 @@ void gfx_transition_begin_effect_live(int effect, int mode, int speed);
 void gfx_effect_set_seed(uint16_t seed);
 void gfx_transition_begin_solid(uint8_t color, int mode, int speed);
 void gfx_transition_begin_live(int mode, int speed);
-void gfx_transition_advance_ticks(int ticks);
+/* Advance one original effect frame (oracle/frame-step API). */
+void gfx_transition_advance_frame(void);
+/* Advance transition timing by a number of 60 Hz port ticks using the
+   original calibrated PCX Effects frame delay (0x20d5:0x92, delay=2). */
+void gfx_transition_advance_60hz(int ticks);
 int  gfx_transition_active(void);
 void gfx_transition_apply(void);
 void gfx_transition_cancel(void);

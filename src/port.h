@@ -172,6 +172,8 @@ void game_start(int mode);
 void game_start_demo(void);
 int  game_attract_active(void);
 int  game_attract_wants_score(void);
+void game_set_input_ready(int v);
+int  game_input_ready(void);
 void game_update(int ticks); /* fixed 60Hz ticks */
 void game_draw(void);
 void game_key(int key);

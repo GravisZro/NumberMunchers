@@ -82,16 +82,19 @@ int cfg_load_file(void) {
     if (n != CFG_SIZE) return 0;
     if (memcmp(buf, "MECC", 4) != 0) return 0;
     memcpy(g_cfg, buf, CFG_SIZE);
-    /* 0xc23b: the persisted config stores only enabled bit 0 at 0x52;
-       calibrated state is inferred from nonzero threshold word 0x86. */
-    g_cfg[0x52] &= (uint8_t)~0x02;
+    /* 0xc09b loads config 0x52 without modifying the in-memory byte; the
+       calibration bit is stripped only while writing the save buffer. */
     return 1;
 }
 
 int cfg_save_file(void) {
     FILE *f = fopen("nm.cfg", "wb");
     if (!f) return 0;
-    size_t n = fwrite(g_cfg, 1, CFG_SIZE, f);
+    uint8_t out[CFG_SIZE];
+    memcpy(out, g_cfg, CFG_SIZE);
+    /* 0xc23b..0xc244: persisted config stores only enabled bit 0 at 0x52. */
+    out[0x52] &= (uint8_t)~0x02;
+    size_t n = fwrite(out, 1, CFG_SIZE, f);
     fclose(f);
     return n == CFG_SIZE;
 }

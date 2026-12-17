@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include "../src/game.h"
+#include "../src/event.h"
 #include "orig_vm.h"
 #include "../src/ui.c"
 
@@ -1129,6 +1130,174 @@ static void test_save_error_dialog_overlay(void)
                g_fb[66 * SCREEN_W + 61] != 0) && !still_has_text, 1);
 }
 
+static void test_audit_regressions(void)
+{
+    snprintf(t_case, sizeof(t_case), "audit_regressions");
+
+    /* Menu / Options selection preservation across their sub-screens. */
+    cfg_set_defaults();
+    ui_init();
+    ui_enter_menu();
+    g_menu_sel = 4;
+    cfg_set_byte(0x153, 0);
+    ui_key(K_ENTER);
+    check_i32("menu options opens", g_state, ST_OPTIONS);
+    g_opt_sel = 3;
+    ui_enter_option_erase();
+    g_opt_sub_sel = 2;
+    ui_key(K_ESC);
+    check_i32("erase escape returns options", g_state, ST_OPTIONS);
+    check_i32("options selection preserved", g_opt_sel, 3);
+    ui_key(K_ESC);
+    check_i32("options escape returns menu", g_state, ST_MENU);
+    check_i32("menu selection preserved", g_menu_sel, 4);
+
+    ui_enter_menu();
+    g_menu_sel = 2;
+    ui_key(K_ENTER);
+    check_i32("hall select opens", g_state, ST_HOF_SELECT);
+    ui_key(K_ESC);
+    check_i32("hall select escape returns menu", g_state, ST_MENU);
+    check_i32("hall select preserves menu item", g_menu_sel, 2);
+
+    /* Last mode selected is remembered by the mode select screen. */
+    cfg_set_defaults();
+    ui_init();
+    ui_enter_mode_select(0);
+    check_i32("mode select has enabled modes", g_mode_count > 0, 1);
+    if (g_mode_count > 0) {
+        int pick_idx = g_mode_count - 1;
+        int pick_mode = g_mode_list[pick_idx];
+        g_mode_sel = pick_idx;
+        ui_key(K_ENTER);
+        check_i32("mode select remembers choice", g_last_selected_mode, pick_mode);
+        g_state = ST_MENU_PLAY_PROMPT;
+        g_prompt_return = 1;
+        ui_key(K_ENTER);
+        check_i32("reopened mode select state", g_state, ST_MODE_SELECT);
+        int want_sel = 0;
+        for (int i = 0; i < g_mode_count; i++)
+            if (g_mode_list[i] == pick_mode) { want_sel = i; break; }
+        check_i32("reopened mode select uses last mode", g_mode_sel, want_sel);
+    }
+
+    /* Text editing: Left deletes last char, Home clears whole field. */
+    cfg_set_defaults();
+    ui_init();
+    ui_enter_name_entry();
+    ui_text_input("Bob");
+    ui_key(K_LEFT);
+    check_i32("name left deletes last", strcmp(g_name_input, "Bo") == 0, 1);
+    ui_key(K_HOME);
+    check_i32("name home clears", g_name_len == 0 && g_name_input[0] == 0, 1);
+    ui_enter_option_password();
+    ui_text_input("abc");
+    ui_key(K_HOME);
+    check_i32("password editor home clears", g_pw_draft[0] == 0, 1);
+    cfg_set_byte(0x153, 'x');
+    g_cfg[0x154] = 0;
+    ui_enter_option_password_prompt();
+    ui_text_input("ab");
+    ui_key(K_HOME);
+    check_i32("password prompt home clears", g_pw_attempt[0] == 0, 1);
+
+    /* Empty numeric-input Enter is ignored (minimum length 1), not an error. */
+    cfg_set_defaults();
+    ui_init();
+    ui_enter_option_content();
+    g_content_row = 0;
+    g_content_col = 1;
+    ui_key(K_SPACE);
+    check_i32("range dialog opens", g_content_dialog, 1);
+    ui_key(K_ENTER);
+    check_i32("empty range enter ignored", g_content_error, 0);
+    check_i32("empty range enter keeps input stage", g_content_substage, 0);
+    ui_key('1'); ui_key('2');
+    check_i32("range input digits", strcmp(g_content_input, "12") == 0, 1);
+    ui_key(K_LEFT);
+    check_i32("range left deletes last", strcmp(g_content_input, "1") == 0, 1);
+    ui_key(K_HOME);
+    check_i32("range home clears", g_content_input[0] == 0, 1);
+    ui_key(K_ESC);
+
+    /* Enter with no games enabled shows the no-games modal and stays. */
+    cfg_set_defaults();
+    ui_enter_option_content();
+    for (int k = 0; k < 5; k++) cfg_set_byte(0x28 + k, 0);
+    ui_key(K_ENTER);
+    check_i32("no games enter blocked", g_state, ST_OPT_CONTENT);
+    check_i32("no games error kind", g_content_error, 3);
+    ui_key(K_SPACE);
+    check_i32("no games modal dismissed", g_content_error, 0);
+
+    /* Set Content navigation skips inactive cells per mask table. */
+    cfg_set_defaults();
+    ui_enter_option_content();
+    g_content_row = 1;
+    g_content_col = 2; /* Factors / Sequence active */
+    ui_key(K_DOWN);
+    check_i32("sequence down skips Primes row", g_content_row, 3);
+    g_content_row = 0;
+    g_content_col = 3; /* Multiples / Other active */
+    ui_key(K_DOWN);
+    check_i32("other down skips inactive rows", g_content_row, 3);
+    g_content_row = 2;
+    g_content_col = 1; /* Primes / Range active */
+    ui_key(K_RIGHT);
+    check_i32("right skips inactive Primes columns", g_content_col, 0);
+    ui_key(K_LEFT);
+    check_i32("left wraps to active Primes Range", g_content_col, 1);
+
+    /* Title key exit uses the 15-tick wait (16 transitions) before menu. */
+    cfg_set_defaults();
+    ui_init();
+    ui_enter_title();
+    g_ui_wipe_mode = 0;
+    gfx_transition_cancel();
+    ui_key(K_SPACE);
+    check_i32("title exit holds title state", g_state, ST_TITLE);
+    ui_update(0.5);
+    check_i32("title exit still held at 0.5s", g_state, ST_TITLE);
+    ui_update(0.06);
+    check_i32("title exit reaches menu after wait", g_state, ST_MENU);
+    check_i32("title fresh menu selection", g_menu_sel, 1);
+
+    /* Demo key exit holds the demo for the same wait before menu. */
+    cfg_set_defaults();
+    ui_init();
+    nm_seed_rng(1234);
+    g_state = ST_GAME;
+    game_start_demo();
+    for (int i = 0; i < 80; i++) game_update(1);
+    game_key(K_SPACE);
+    check_i32("demo exit still active during wait", game_attract_active(), 1);
+    check_i32("demo exit still game state", g_state, ST_GAME);
+    for (int i = 0; i < 80 && game_attract_active(); i++) game_update(1);
+    check_i32("demo exit completes", game_attract_active(), 0);
+    check_i32("demo exit reaches menu", g_state, ST_MENU);
+
+    /* Function-key event queue semantics: 9-slot ring and pending passes. */
+    events_reset();
+    for (int i = 0; i < 12; i++) input_push('a' + i);
+    int popped = 0;
+    while (input_has_key()) { input_pop(); popped++; }
+    check_i32("input queue holds 9 keys", popped, 9);
+    events_reset();
+    input_push('a');
+    input_push('b');
+    (void)input_take_pending();
+    check_i32("first key pop", input_pop(), 'a');
+    check_i32("remaining key re-arms pending", input_take_pending(), 1);
+    check_i32("second key pop", input_pop(), 'b');
+    input_take_pending();
+    set_event(4, 1);
+    check_i32("set_event arms pending", input_take_pending(), 1);
+    set_event(4, 0);
+    check_i32("zero set_event does not arm pending", input_take_pending(), 0);
+    input_clear();
+    check_i32("input_clear clears event flag 1", event_get(1), 0);
+}
+
 int main(void)
 {
     test_joystick_mapping();
@@ -1142,6 +1311,7 @@ int main(void)
     test_list_menu_inputs();
     test_title_intro_sound_events();
     test_save_error_dialog_overlay();
+    test_audit_regressions();
     test_joystick_orig_oracle();
     if (g_failures) {
         fprintf(stderr, "%d/%d checks failed\n", g_failures, g_checks);

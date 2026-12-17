@@ -15,8 +15,14 @@ static int g_trans_color;
 static int g_trans_speed;
 static int g_trans_effect;
 static int g_trans_frames;
-static int g_trans_elapsed;
+/* Elapsed transition time measured in effect-frame units.  A single effect
+   frame lasts the original calibrated 2-unit delay: one unit is 18 BIOS
+   timer ticks divided by 100 (~9.8866 ms), so a frame is ~19.773 ms,
+   or ~1.18638 ticks of the port's 60 Hz clock. */
+static double g_trans_elapsed;
 static int g_trans_target_valid;
+#define EFF_FRAME_SECONDS 0.0197732
+#define EFF_FRAME_60HZ_TICKS (EFF_FRAME_SECONDS * 60.0)
 
 typedef struct {
     int16_t dx1, dy1, dx2, dy2, sx, sy;
@@ -643,7 +649,7 @@ static void trans_build(int effect, int mode, int speed)
     }
     g_trans_frames = g_eff_frame_count;
     if (g_trans_frames < 1) g_trans_frames = 1;
-    g_trans_elapsed = 0;
+    g_trans_elapsed = 0.0;
 }
 
 void gfx_effect_set_seed(uint16_t seed)
@@ -689,11 +695,20 @@ void gfx_transition_begin_live(int mode, int speed)
     gfx_transition_begin_effect_live(6, mode, speed);
 }
 
-void gfx_transition_advance_ticks(int ticks) {
+void gfx_transition_advance_frame(void) {
+    if (!g_trans_active) return;
+    g_trans_elapsed += 1.0;
+    if (g_trans_elapsed >= (double)g_trans_frames) {
+        g_trans_elapsed = (double)g_trans_frames;
+        g_trans_active = 0;
+    }
+}
+
+void gfx_transition_advance_60hz(int ticks) {
     if (!g_trans_active || ticks <= 0) return;
-    g_trans_elapsed += ticks;
-    if (g_trans_elapsed >= g_trans_frames) {
-        g_trans_elapsed = g_trans_frames;
+    g_trans_elapsed += (double)ticks / EFF_FRAME_60HZ_TICKS;
+    if (g_trans_elapsed >= (double)g_trans_frames) {
+        g_trans_elapsed = (double)g_trans_frames;
         g_trans_active = 0;
     }
 }
@@ -745,7 +760,7 @@ void gfx_transition_apply(void) {
         g_trans_target_valid = 1;
     }
     memcpy(g_fb, g_trans_old, sizeof(g_fb));
-    int last = g_trans_elapsed;
+    int last = (int)g_trans_elapsed;
     if (last < 0) last = 0;
     if (last >= g_trans_frames) last = g_trans_frames - 1;
     for (int f = 0; f <= last; f++) {

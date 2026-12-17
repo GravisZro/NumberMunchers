@@ -822,3 +822,58 @@ Fixed menu input coverage and title intro sound:
   addition to event 12 before the draw), matching `0x12919` in both normal
   title entry and the attract/demo splash cycle.  Added white-box tests for
   list inputs and observed title sound events 12/13.
+
+Complete source-vs-original audit pass (2026-12-17):
+
+* **CPU-speed detection** (`0xc9ad`): fast-machine branch now selects 8/6 px
+  speeds and slow machines 12/10, matching the original comparison.
+* **Prime composite decoys** (`0x10151`): now draw from
+  `primes[idx]+1 .. primes[idx+2]-2`, rejecting `primes[idx+1]`, instead of
+  only the adjacent prime gap.
+* **Scheduler/job flags**: job-5 completion raises event 5 (`0x9917`), troggle
+  spawn raises event 5 only when job 5 is first created (`0x9c0c`), and the
+  original `0x61bc`/`0x17fe` redraw/input side effects are tracked in
+  `game.c`/`troggle.c`.
+* **Troggle/muncher gameplay**: species cell effects (`0x81de`) no longer set
+  dirty flags or raise event 3; overlap checks update the `0x61bc` side effect;
+  muncher movement skips troggles whose target is neither unset nor the
+  muncher cell (`0x953e`); `kill_muncher` marks cell `-1` through the original
+  DS:0x5a3b alias; demo negative munches set game-over state; score is not
+  clamped in `add_score` and is clamped only on name entry (`0xc66b`).
+* **Event queue**: reserved-slot 9-key capacity, pending re-arm on pop, event
+  set pending arm, and `input_clear` clearing the shared count/event-1 word
+  now match `0x1674e`/`0x1687d`/`0x16963`/`0x167fb`.
+* **Sound/input**: Alt+P stops channels regardless of the music flag when
+  switching to speaker; keyboard repeat is forwarded; digits 2/4/6/8 map to
+  movement arrows in gameplay.
+* **Cutscenes/transitions**: scene setup stops sound before the 15-tick wait;
+  15-tick `0x10d2:0x223(15)` waits use the original strict > deadline (16 tick
+  transitions), including cutscene holds and attract action-3 hold.  PCX
+  Effects frames now use the original calibrated 2-unit delay (~19.77 ms,
+  ~1.186 60 Hz ticks) through `gfx_transition_advance_60hz`, while the frame
+  oracle uses `gfx_transition_advance_frame`.
+* **UI input/state**: menu and options selection are preserved across their
+  sub-screen loops; mode select remembers the last chosen mode (`DS:1532`);
+  Set Content blocks Enter when no games are enabled with the original
+  `0x21d0` modal and skips masked rows/columns (`0x1cf6`); Left/Home editing
+  keys work in name/password/content fields; empty numeric-input Enter is
+  ignored; Set Content mouse ignores inactive cells; title/demo exits perform
+  the original 15-tick wait (16 transitions) before the main menu; the
+  attract-menu idle timeout uses 900 original PIT ticks.
+* **Drawing/scene**: wrong-answer/eaten modals have no white outline (only the
+  black bar clear); the Troggle banner splits `"Trogg"` at y=67 and `"le!"` at
+  y=108 (the outline border is retained—it is present at `0x11869`); info-page
+  sprite clipping uses the original else-if chain; zero-duration scene moves
+  set the thread dirty flag.
+* **Config**: config 0x52 calibration bit is left untouched on load and
+  stripped only while writing the save buffer (`0xc23b`).
+
+Residual platform/diagnostic exclusions documented by the audit: malformed
+config-file error dialogs and original DOS command-line `.cfg` selection;
+scene opcode `0xfe` per-thread callback and effect-9 timer seeding (neither is
+used by the shipped game flow/scripts); DOS low-level timing/input/CGA/EGA
+paths remain intentionally replaced.
+
+Test coverage after the audit: UI white-box 668 checks, cutscene/oracle 48,501
+checks, PCX Effects oracle 16,164 checks, plus original-vs-C UI pixel oracle
+(70 screens) and playthrough/gameplay/sound suites.
