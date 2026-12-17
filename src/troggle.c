@@ -182,7 +182,7 @@ void troggle_spawn_init_8416(int idx) {
        countdown; raising event 5 happens only when the job is first added. */
     Job *restore = job_find(5);
     if (restore) {
-        restore->reload = 90;
+        /* 0x16939 writes only the 32-bit count (+0x0c/+0x0e). */
         restore->count = 90;
     } else {
         job_add(5, 3, 0, 2, 90, 90, 0);
@@ -288,22 +288,28 @@ static void troggle_death_anim_9d41(int idx) {
     }
     troggle_enter_cell_9b16(idx, 2);
     mj = job_find(4);
-    if (cur >= 0 && cur == g_game.entities[0].cell && mj && mj->arg == 6) {
+    int player_bitten = (cur >= 0 && cur == g_game.entities[0].cell &&
+                         mj && mj->arg == 6);
+    if (player_bitten) {
         int sp = e->species;
         kill_muncher(0);
         sound_event(10); /* 0x9dd4: player-bite terminal removes Muncher */
         game_set_eaten_modal(sp, nm_rand(0, 5));
         game_icon_update_9a3e(3);
-        if (g_game.lives < 0) game_game_over_88b2();
-    } else {
-        for (int i = 1; i <= g_troggle_count; i++) {
-            if (i == idx) continue;
-            if (g_game.entities[i].cell == cur) {
-                Job *oj = job_find(i);
-                if (oj && oj->arg == 6) {
-                    troggle_leave_92dd(i);
-                    sound_event(11); /* 0x9e58: cannibal victim retires */
-                }
+        /* 0x9e01..0x9e13: with lives < 0 or demo active, call 0x88b2 and
+           return immediately; otherwise fall through to the cannibal loop. */
+        if (g_game.lives < 0 || game_attract_active()) {
+            game_game_over_88b2();
+            return;
+        }
+    }
+    for (int i = 1; i <= g_troggle_count; i++) {
+        if (i == idx) continue;
+        if (g_game.entities[i].cell == cur) {
+            Job *oj = job_find(i);
+            if (oj && oj->arg == 6) {
+                troggle_leave_92dd(i);
+                sound_event(11); /* 0x9e58: cannibal victim retires */
             }
         }
     }

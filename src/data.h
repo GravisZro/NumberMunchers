@@ -36,6 +36,8 @@ extern const uint8_t nm_color_table[11];
 extern uint8_t g_cfg[CFG_SIZE];
 
 void cfg_set_defaults(void);
+void cfg_set_path(const char *path);
+const char *cfg_get_path(void);
 int  cfg_load_file(void);
 int  cfg_save_file(void);
 int  cfg_get_word(int off);

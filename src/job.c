@@ -1,4 +1,5 @@
 #include "job.h"
+#include "event.h"
 #include <string.h>
 
 static Job g_jobs[NM_JOB_COUNT];
@@ -27,6 +28,7 @@ Job *job_add(int id, int handler, int arg, int mask, int reload, int count, int 
             g_jobs[i].reload = reload;
             g_jobs[i].count = count;
             g_jobs[i].extra = extra;
+            if (mask == 1) event_arm_pending();
             return &g_jobs[i];
         }
     }

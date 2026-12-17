@@ -882,3 +882,8 @@ Board render order fix (0x1117e): the muncher is now drawn after the eaten-cell
 interior clears but before the dirty-cell text/borders/safe markers, with
 troggles drawn afterward.  This keeps the magenta cell-dividing lines visible
 over the muncher while it moves between cells.
+
+Ghidra conformance audit (2026-12-17): headless Ghidra 11.1.2 was run over
+`NM_UNP.EXE` (825 functions, 823 decompiled) and compared to `src/`; see
+`re/notes/ghidra_audit.md` and `re/tools/ghidra/` for the full methodology,
+fixed mismatches, and residual platform/latent exclusions.

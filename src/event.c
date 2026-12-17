@@ -48,6 +48,8 @@ int input_pop(void) {
     return k;
 }
 
+void event_arm_pending(void) { g_input_pending = 1; }
+
 void set_event(int idx, int val) {
     if (idx < 0 || idx >= 8) return;
     g_event_flag[idx] = val;

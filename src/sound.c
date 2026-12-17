@@ -24,6 +24,9 @@ int g_sound_driver_ok = 1;
    (original 0x0F4B3 / 0x0F4FD load/unload). */
 static int g_adli_bank_id = 0;
 static int g_scene_bank_active = 0;
+/* Original DS:1388: default GSND/PSND bank loaded (false while a scene
+   ADLI bank is loaded by 0x0f4b3; true again after 0x0f4fd unload). */
+static int g_base_sound_loaded = 1;
 static void (*g_event_observer)(int stream, int delay_ms, int kind);
 
 void sound_set_event_observer(void (*obs)(int stream, int delay_ms, int kind)) {
@@ -984,9 +987,11 @@ void sound_set_adli_bank(int bank_id) {
 
 void sound_set_scene_bank_active(int active) {
     g_scene_bank_active = active ? 1 : 0;
+    g_base_sound_loaded = active ? 0 : 1;
 }
 int sound_get_adli_bank(void) { return g_adli_bank_id; }
 int sound_get_scene_bank_active(void) { return g_scene_bank_active; }
+int sound_base_loaded(void) { return g_base_sound_loaded; }
 
 static int g_driver_present(void) { return g_sound_driver_ok; }
 
@@ -1133,12 +1138,16 @@ void sound_event(int id) {
 }
 
 void sound_toggle_speaker(void) {
-    /* Original 0xd214: switching to PC speaker retires all channels whenever
-       the sound driver is loaded (independent of the music flag); switching
-       back only restarts the demo score in state 2 (handled by main.c). */
+    /* Original 0xd214 requires driver present (0x61ba) before toggling. */
+    if (!g_driver_present()) return;
+    /* Switching to PC speaker retires all channels only while base sound
+       (DS:1388) is loaded, independent of music flag; restoring AdLib lets
+       main.c restart the demo score for action 2. */
     if (!g_speaker_effects) {
         g_speaker_effects = 1;
-        if (g_dev) {
+        /* Original 0xd22e checks DS:1388 (base sound resource loaded)
+           before stopping channels; during a scene bank it leaves them. */
+        if (sound_base_loaded() && g_dev) {
             SDL_LockAudioDevice(g_dev);
             apply_driver_stop_locked();
             SDL_UnlockAudioDevice(g_dev);

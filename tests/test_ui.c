@@ -432,9 +432,13 @@ static void test_password_flow(void)
     ui_mouse_click(210, 49 + 2 * 24);
     check_i32("ops mouse second click toggles row2",
               cfg_get_byte(0x4a + 2), 1);
-    /* All-off validation still applies to mouse toggles. */
+    /* Space/mouse may toggle the last operation off; validation only occurs
+       when Enter accepts the dialog (original 0x145ac). */
     ui_mouse_click(210, 49 + 2 * 24);
-    check_i32("ops mouse toggling last on shows error", g_content_error, 1);
+    check_i32("ops mouse toggling last off does not error",
+              g_content_error, 0);
+    ui_key(K_ENTER);
+    check_i32("ops enter with none enabled shows error", g_content_error, 1);
     ui_mouse_click(210, 49 + 2 * 24);
     check_i32("ops mouse ignored while error modal active",
               g_content_error, 1);
@@ -534,7 +538,9 @@ static void test_erase_hof_flow(void)
     check_i32("empty mode opens entry screen", g_state, ST_OPT_ERASE_MODE);
     check_i32("empty mode entry count", g_erase_entry_count, 0);
     ui_key('x');
-    check_i32("empty mode key returns selection", g_state, ST_OPT_ERASE);
+    check_i32("empty mode ignores non-dismiss key", g_state, ST_OPT_ERASE_MODE);
+    ui_key(K_SPACE);
+    check_i32("empty mode space returns selection", g_state, ST_OPT_ERASE);
 
     /* Erase ALL Lists uses confirmation and default No selection. */
     g_opt_sub_sel = 6;
@@ -894,7 +900,10 @@ static void test_title_intro_sound_events(void)
     ui_draw(); /* establish version screen as previous frame */
     g_obs_count = 0;
     sound_set_event_observer(test_sound_obs);
-    ui_key(K_SPACE); /* skip version wait -> action 1 title setup */
+    ui_key(K_SPACE); /* key during synchronous logo animation is deferred */
+    check_i32("version key does not skip animation", g_state, ST_VERSION);
+    ui_update(1.0); /* finish all 41 animation stages */
+    ui_update(1.0 / 60.0); /* deferred key enters title */
     check_i32("version key enters title", g_state, ST_TITLE);
     check_i32("version key starts title wipe", gfx_transition_active(), 1);
     for (int i = 0; i < 120 && g_obs_count < 2; i++) {
@@ -1275,6 +1284,98 @@ static void test_audit_regressions(void)
     for (int i = 0; i < 80 && game_attract_active(); i++) game_update(1);
     check_i32("demo exit completes", game_attract_active(), 0);
     check_i32("demo exit reaches menu", g_state, ST_MENU);
+
+    /* Title mouse click enters main menu immediately (0x13860 -> 0x12b4c). */
+    cfg_set_defaults();
+    ui_init();
+    ui_enter_title();
+    g_ui_wipe_mode = 0;
+    gfx_transition_cancel();
+    ui_mouse_click(50, 50);
+    check_i32("title mouse click immediate menu", g_state, ST_MENU);
+
+    /* Modal ESC opens quit confirm; confirmed quit still runs name entry. */
+    cfg_set_defaults();
+    hof_clear_all();
+    memset(&g_game, 0, sizeof(g_game));
+    g_game.selected_mode = 0;
+    g_game.score = 100;
+    g_state = ST_GAME;
+    game_set_eaten_modal(1, 0);
+    game_key(K_ESC);
+    check_i32("modal escape opens quit confirm", g_game.quit_confirm, 1);
+    check_i32("modal stays behind quit confirm", game_msg_modal_active(), 1);
+    game_key(K_LEFT);
+    GameRenderState mrs;
+    game_get_render_state(&mrs);
+    check_i32("quit confirm left selects yes", mrs.quit_sel, 1);
+    game_key(K_ENTER);
+    check_i32("quit confirm yes clears modal", game_msg_modal_active(), 0);
+    check_i32("quit confirm yes marks aborted", g_game.aborted, 1);
+    game_finish_to_ui();
+    check_i32("confirmed quit runs name entry path", g_state, ST_NAME_ENTRY);
+    ui_key(K_ESC);
+    check_i32("name entry after quit reaches Hall", g_state, ST_HALL);
+    check_i32("name entry highlight recomputed", g_hof_highlight, 0);
+    /* Re-entering Hall while score/name remain recomputes highlight too. */
+    ui_enter_hall(0, 7);
+    check_i32("Hall re-entry recomputes highlight",
+              g_hof_highlight_mode == 0 && g_hof_highlight == 0, 1);
+
+    /* Max-multiplier substage 1: ESC returns to input, Space ignored,
+       only Enter commits. */
+    cfg_set_defaults();
+    ui_enter_option_content();
+    ui_enter_option_content(); /* reset working state */
+    g_content_row = 0;
+    g_content_col = 3;
+    ui_key(K_SPACE);
+    check_i32("maxmult dialog opens", g_content_dialog, 2);
+    int old_max = cfg_get_word(0x48);
+    ui_key('2');
+    ui_key('0');
+    ui_key(K_ENTER);
+    check_i32("maxmult enters confirm substage", g_content_substage, 1);
+    check_i32("maxmult not committed before confirm", cfg_get_word(0x48), old_max);
+    ui_key(K_SPACE);
+    check_i32("maxmult space does not accept", g_content_dialog, 2);
+    ui_key(K_ESC);
+    check_i32("maxmult substage1 escape back to input",
+              g_content_substage == 0 && g_content_dialog == 2, 1);
+    ui_key(K_ESC);
+    check_i32("maxmult substage0 escape closes", g_content_dialog, 0);
+    check_i32("maxmult cancel preserves value", cfg_get_word(0x48), old_max);
+
+    /* Range input digit cap follows allowable upper-limit width (20 -> 2). */
+    ui_enter_option_content();
+    g_content_row = 0;
+    g_content_col = 1;
+    ui_key(K_SPACE);
+    ui_key('9'); ui_key('9'); ui_key('9');
+    check_i32("range input caps at two digits",
+              strcmp(g_content_input, "99") == 0, 1);
+    ui_key(K_ESC);
+
+    /* Calibration sets runtime calibrated bit even if thresholds zero. */
+    cfg_set_defaults();
+    t_joy_present = 1;
+    ui_init();
+    ui_enter_option_calibrate();
+    t_joy_x = 500; t_joy_y = 520; ui_key(K_SPACE);
+    t_joy_x = 100; t_joy_y = 520; ui_key(K_SPACE);
+    t_joy_x = 900; t_joy_y = 520; ui_key(K_SPACE);
+    t_joy_x = 500; t_joy_y = 120; ui_key(K_SPACE);
+    t_joy_x = 500; t_joy_y = 920; ui_key(K_SPACE);
+    ui_key(K_SPACE);
+    check_i32("calibration sets runtime bit1", cfg_get_byte(0x52) & 0x02, 2);
+    check_i32("calibration sets input ready", game_input_ready(), 1);
+    cfg_set_byte(0x52, cfg_get_byte(0x52) | 0x01);
+    g_joy_repeat_delay = 4;
+    ui_joy_repeat_adjust(20);
+    check_i32("joystick repeat max 10", g_joy_repeat_delay, 10);
+    ui_joy_repeat_adjust(-20);
+    check_i32("joystick repeat min 1", g_joy_repeat_delay, 1);
+    g_state = ST_MENU;
 
     /* Function-key event queue semantics: 9-slot ring and pending passes. */
     events_reset();

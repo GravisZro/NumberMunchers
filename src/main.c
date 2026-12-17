@@ -10,6 +10,7 @@ static SDL_Renderer *g_ren;
 static SDL_Texture *g_tex;
 static uint32_t g_pixels[SCREEN_W * SCREEN_H];
 static SDL_Joystick *g_joy;
+static int g_nomouse;
 static int g_mouse_click_pending;
 static int g_mouse_click_x, g_mouse_click_y;
 
@@ -189,29 +190,65 @@ static void run_dump(void) {
     game_draw(); dump_ppm("/tmp/opencode/port_game.ppm");
 }
 
+static int eq_nocase(const char *a, const char *b) {
+    while (*a && *b) {
+        unsigned char ca = (unsigned char)*a++, cb = (unsigned char)*b++;
+        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb - 'A' + 'a');
+        if (ca != cb) return 0;
+    }
+    return *a == 0 && *b == 0;
+}
+
+static void set_cfg_arg_path(const char *arg) {
+    /* Original 0xbc9f: arguments other than cga/vga/nomouse are treated as
+       the config filename.  If no extension is present append .cfg; if an
+       extension is present replace it with .cfg. */
+    char buf[260];
+    strncpy(buf, arg, sizeof(buf) - 1);
+    buf[sizeof(buf) - 1] = 0;
+    char *slash = strrchr(buf, '/');
+    char *base = slash ? slash + 1 : buf;
+    char *dot = strrchr(base, '.');
+    if (dot) {
+        *dot = 0;
+    }
+    size_t n = strlen(buf);
+    if (n + 4 < sizeof(buf)) {
+        strcpy(buf + n, ".cfg");
+        cfg_set_path(buf);
+    }
+}
+
 int main(int argc, char **argv) {
+    int fullscreen = 1;
+    int do_dump = 0, do_selftest = 0;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--dump") == 0) {
+            do_dump = 1;
+        } else if (strcmp(argv[i], "--selftest") == 0) {
+            do_selftest = 1;
+        } else if (strcmp(argv[i], "--fullscreen") == 0) {
+            fullscreen = 1;
+        } else if (strcmp(argv[i], "--windowed") == 0) {
+            fullscreen = 0;
+        } else if (eq_nocase(argv[i], "cga") || eq_nocase(argv[i], "vga")) {
+            /* VGA assets are embedded; CGA fallback path is intentionally
+               not implemented, but the original switch is accepted. */
+        } else if (eq_nocase(argv[i], "nomouse")) {
+            g_nomouse = 1;
+        } else if (argv[i][0] != '-') {
+            set_cfg_arg_path(argv[i]);
+        }
+    }
+
     sound_init();
     cfg_set_defaults();
     cfg_load_file();
     game_init_rng();
     ui_init();
-
-    int fullscreen = 1;
-    for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--dump") == 0) {
-            run_dump();
-            return 0;
-        }
-        if (strcmp(argv[i], "--selftest") == 0) {
-            run_selftest();
-            return 0;
-        }
-        if (strcmp(argv[i], "--fullscreen") == 0) {
-            fullscreen = 1;
-        } else if (strcmp(argv[i], "--windowed") == 0) {
-            fullscreen = 0;
-        }
-    }
+    if (do_dump) { run_dump(); return 0; }
+    if (do_selftest) { run_selftest(); return 0; }
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK) != 0) {
         fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
         return 1;
@@ -263,7 +300,8 @@ int main(int argc, char **argv) {
                     if (SDL_NumJoysticks() > 0) g_joy = SDL_JoystickOpen(0);
                 }
             } else if (ev.type == SDL_MOUSEBUTTONDOWN &&
-                       ev.button.button == SDL_BUTTON_LEFT) {
+                       ev.button.button == SDL_BUTTON_LEFT &&
+                       !g_nomouse && !(cfg_get_byte(0x52) & 0x01)) {
                 float lx = 0.0f, ly = 0.0f;
                 SDL_RenderWindowToLogical(g_ren, ev.button.x, ev.button.y,
                                           &lx, &ly);
@@ -281,27 +319,37 @@ int main(int argc, char **argv) {
                     if (ev.key.keysym.sym == SDLK_s) { sound_event(0x3e8); continue; }
                     if (ev.key.keysym.sym == SDLK_m) {
                         sound_event(0x3e9);
-                        if (game_attract_active()) {
-                            /* Alt+M rejoins the selector dispatcher, which
-                               exits Demo from states 1..3 and stops audio. */
-                            game_key(0);
-                        } else if (g_music_enabled && game_attract_wants_score()) {
+                        /* Original 0xd1e8..0xd212: restart demo score only
+                           with base sound loaded, AdLib device and action 2. */
+                        if (sound_base_loaded() && !g_speaker_effects &&
+                            game_attract_active() && game_attract_wants_score())
                             sound_event(0x90);
-                        }
+                        /* Falls through 0xd26a: action 1/2/3 keys exit. */
+                        if (g_state == ST_TITLE) ui_key(K_SPACE);
+                        else if (game_attract_active()) game_key(0);
                         continue;
                     }
                     if (ev.key.keysym.sym == SDLK_p) {
                         sound_toggle_speaker();
-                        if (game_attract_active()) {
-                            game_key(0);
-                        } else if (!g_speaker_effects && g_music_enabled &&
-                                   game_attract_wants_score()) {
+                        /* Original 0xd24d..0xd267: switching back to AdLib
+                           restarts demo score for action 2 with base loaded. */
+                        if (sound_base_loaded() && !g_speaker_effects &&
+                            game_attract_active() && game_attract_wants_score())
                             sound_event(0x90);
-                        }
+                        if (g_state == ST_TITLE) ui_key(K_SPACE);
+                        else if (game_attract_active()) game_key(0);
                         continue;
                     }
                 }
                 int key = map_key(ev.key.keysym.sym, ev.key.keysym.mod);
+                if (key == '+' || key == '=') {
+                    ui_joy_repeat_adjust(1);
+                    continue;
+                }
+                if (key == '-' || key == '_') {
+                    ui_joy_repeat_adjust(-1);
+                    continue;
+                }
                 if (key) ui_key(key);
             } else if (ev.type == SDL_TEXTINPUT &&
                        (g_state == ST_NAME_ENTRY ||

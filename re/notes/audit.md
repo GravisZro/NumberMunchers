@@ -382,3 +382,8 @@ Follow-up rendering fix: board drawing now follows the original `0x1117e`
 order (erase eaten interiors -> muncher -> cell text/borders/safe markers ->
 troggles -> cell-flag cleanup), so moving muncher no longer paints over cell
 dividing lines.
+
+Ghidra conformance audit (2026-12-17): headless Ghidra 11.1.2 was run over
+`NM_UNP.EXE` (825 functions, 823 decompiled) and compared to `src/`; see
+`re/notes/ghidra_audit.md` and `re/tools/ghidra/` for the full methodology,
+fixed mismatches, and residual platform/latent exclusions.

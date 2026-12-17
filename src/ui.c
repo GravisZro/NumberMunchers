@@ -1,5 +1,6 @@
 #include "port.h"
 #include "sound.h"
+#include "event.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -67,6 +68,7 @@ static AppState g_last_draw_state = (AppState)-1;
 static int g_ui_wipe_mode;
 static int g_ui_wipe_fresh;
 static int g_title_sound13_pending;
+static int g_version_key_pending;
 int g_attract_splash_sound13_pending;
 static double g_title_exit_timer;
 /* Set Content working copy/dialog state (0x1489c / 0x141e4 / 0x15228). */
@@ -79,6 +81,7 @@ static int g_content_ops_backup;
 static int g_content_old_val;
 static int g_content_range_lo_old, g_content_range_hi_old;
 static int g_content_range_lo_new, g_content_range_hi_new;
+static int g_content_new_val;
 static int g_content_error;
 static int g_hof_highlight = -1;
 static int g_hof_highlight_mode = -1;
@@ -327,6 +330,7 @@ void ui_init(void) {
     g_version_timer = 0.0;
     g_version_anim_step = 0;
     g_version_anim_accum = 0.0;
+    g_version_key_pending = 0;
     g_title_exit_timer = 0.0;
     g_menu_sel = 1;
     g_opt_sel = 1;
@@ -405,6 +409,7 @@ void ui_update(double dt) {
         if (dt > 0.0) g_title_exit_timer -= dt;
         if (g_title_exit_timer <= 0.0) {
             g_title_exit_timer = 0.0;
+            events_reset(); /* 0x1243e -> 0x167d6 clear events */
             ui_enter_menu();
         }
         return;
@@ -417,7 +422,14 @@ void ui_update(double dt) {
                 g_version_anim_accum -= VERSION_ANIM_STEP_SECONDS;
                 g_version_anim_step++;
             }
-            /* Original waits 300 ticks only after the logo draw completes. */
+            /* Original animation loop polls no input; a key pressed while
+               it runs is consumed by the following wait. */
+            return;
+        }
+        if (g_version_key_pending) {
+            g_version_key_pending = 0;
+            g_version_timer = 0.0;
+            ui_enter_title();
             return;
         }
         if (dt > 0.0) g_version_timer += dt;
@@ -461,6 +473,22 @@ void ui_enter_hall(int mode, int wait_space) {
        (0x12927) runs the cyan/black wipes (implemented by attract.c). */
     g_hof_sel = mode;
     g_hall_wait_space = wait_space;
+    /* 0x12478 recomputes DS:154a from the current score/name each display. */
+    {
+        HofEntry list[HOF_MAX];
+        int count = 0;
+        hof_load_mode(mode, list, &count);
+        int found = -1;
+        for (int i = 0; i < count; i++) {
+            if (list[i].score == g_game.score &&
+                strcmp(list[i].name, g_name_input) == 0) {
+                found = i;
+                break;
+            }
+        }
+        g_hof_highlight_mode = (found >= 0) ? mode : -1;
+        g_hof_highlight = found;
+    }
     g_state = ST_HALL;
 }
 
@@ -1004,7 +1032,7 @@ static void draw_content_maxmult_dialog(void) {
             "Type number, then press Enter.\nEscape: Set Content\n");
     } else {
         snprintf(buf, sizeof(buf), "New max. multiplier: %d",
-                 cfg_get_word(0x48));
+                 g_content_new_val);
         gfx_draw_text(5, 57, buf, ui_fg(), 8);
         draw_text_box(0x04, 172, 3, 0, 3,
             "Press Enter to accept.\nEscape: Cancel change\n");
@@ -1347,9 +1375,9 @@ static void name_entry_commit(void) {
 
 void game_finish_to_ui(void) {
     if (g_state != ST_GAME) return;
-    if (g_game.aborted) { ui_enter_menu(); return; }
-    /* 0xc66b..0xc682: score is clamped to 1,000,000 when the name-entry /
-       Hall-of-Fame path starts. */
+    /* 0x88b2 always runs the normal name-entry/Hall/play-again sequence,
+       including after a confirmed quit; score is clamped at 0xc66b..0xc682
+       when the name-entry/Hall path starts. */
     if (g_game.score > 1000000u) g_game.score = 1000000u;
     HofEntry list[HOF_MAX];
     int count = 0;
@@ -1476,6 +1504,7 @@ static void content_open_maxmult(void) {
     g_content_input[0] = 0;
     g_content_error = 0;
     g_content_old_val = cfg_get_word(0x48);
+    g_content_new_val = g_content_old_val;
 }
 
 static void content_open_ops(void) {
@@ -1542,20 +1571,29 @@ static void update_content_from_keys(int key) {
             g_content_error = 0;
             return;
         }
-        content_input_key(key, 3);
+        int ah = nm_content_allow_hi[r];
+        int maxdigits = 0;
+        do { maxdigits++; ah /= 10; } while (ah > 0);
+        content_input_key(key, maxdigits);
         return;
     }
     if (g_content_dialog == 2) { /* Modify Other: Multiples */
-        if (key == K_ESC) {
-            if (g_content_substage == 0)
-                cfg_set_word(0x48, g_content_old_val);
-            else
-                cfg_set_word(0x48, g_content_old_val);
-            g_content_dialog = 0;
+        if (g_content_substage == 1) {
+            /* 0x15228: substage-1 key table accepts Esc/Enter only; Esc
+               returns to the numeric input substage, Enter commits. */
+            if (key == K_ESC) {
+                g_content_substage = 0;
+                g_content_input[0] = 0;
+                g_content_error = 0;
+            } else if (key == K_ENTER) {
+                cfg_set_word(0x48, g_content_new_val);
+                g_content_dialog = 0;
+            }
             return;
         }
-        if (g_content_substage == 1) {
-            if (key == K_ENTER || key == K_SPACE) g_content_dialog = 0;
+        if (key == K_ESC) {
+            cfg_set_word(0x48, g_content_old_val);
+            g_content_dialog = 0;
             return;
         }
         if (key == K_ENTER) {
@@ -1564,7 +1602,7 @@ static void update_content_from_keys(int key) {
             if (v < 3 || v > 50) {
                 g_content_error = 1;
             } else {
-                cfg_set_word(0x48, v);
+                g_content_new_val = v;
                 g_content_substage = 1;
                 g_content_error = 0;
             }
@@ -1594,8 +1632,8 @@ static void update_content_from_keys(int key) {
             }
             int bit = g_content_ops_row;
             int newbit = !cfg_get_byte(base + bit);
-            int newmask = newbit ? (mask | (1 << bit)) : (mask & ~(1 << bit));
-            if (newmask == 0) { g_content_error = 1; return; }
+            /* 0x145ac toggles unconditionally on Space; all-off is only
+               validated by the Enter branch above. */
             g_content_error = 0;
             cfg_set_byte(base + bit, newbit);
         }
@@ -1709,7 +1747,13 @@ void ui_key(int key) {
     switch (g_state) {
     case ST_VERSION:
         g_version_timer = 0.0;
-        ui_enter_title();
+        if (g_version_anim_step < VERSION_ANIM_STEPS - 1) {
+            /* Animation is synchronous in the original (0xcdf6) and cannot
+               be skipped; remember the key for the post-animation wait. */
+            g_version_key_pending = 1;
+        } else {
+            ui_enter_title();
+        }
         break;
     case ST_TITLE:
         if (g_title_exit_timer > 0.0) break;
@@ -1936,8 +1980,9 @@ void ui_key(int key) {
         break;
     case ST_OPT_ERASE_MODE:
         if (g_erase_entry_count == 0) {
-            /* Empty HOF message is followed by a key wait and return. */
-            ui_enter_option_erase_keep();
+            /* 0xa2f1 empty-list wait uses DS:864: ESC/Enter/Space only. */
+            if (key == K_ESC || key == K_ENTER || key == K_SPACE)
+                ui_enter_option_erase_keep();
         } else if (ui_list_nav_key(key, g_erase_entry_count,
                                    &g_erase_entry_sel)) {
             break;
@@ -2072,8 +2117,9 @@ void ui_key(int key) {
                 cfg_set_word(0x8a, g_cal_x_high);
                 cfg_set_word(0x8c, g_cal_x_low);
                 int flags = cfg_get_byte(0x52);
-                flags &= ~0x02;
+                flags |= 0x02; /* runtime calibrated bit (0x5aaa |= 2) */
                 cfg_set_byte(0x52, flags);
+                game_set_input_ready(1); /* 0x1319b */
                 ui_save_cfg();
                 ui_enter_options_keep();
             }
@@ -2130,14 +2176,24 @@ static int joy_build_bits(void)
     return bits;
 }
 
+void ui_joy_repeat_adjust(int delta) {
+    /* Original key dispatcher +/-/=/_: only while joystick flags are set,
+       delay is clamped to 1..10 (DS:17fc); 0xd307 beeps feedback. */
+    if (!(cfg_get_byte(0x52) & 0x01)) return;
+    g_joy_repeat_delay += delta;
+    if (g_joy_repeat_delay < 1) g_joy_repeat_delay = 1;
+    if (g_joy_repeat_delay > 10) g_joy_repeat_delay = 10;
+}
+
 int ui_poll_joystick(void) {
     if (g_state == ST_OPT_CALIBRATE || g_state == ST_NAME_ENTRY ||
         g_state == ST_OPT_PASSWORD || g_state == ST_OPT_PASSWORD_PROMPT)
         return 0;
-    /* 0x133b0: requires 5aaa bits 0+1 (enabled + calibrated), matching the
-       config load/calibration gates (cfg bit0 and nonzero thresholds). */
-    if (!(cfg_get_byte(0x52) & 0x01)) return 0;
-    if (cfg_get_word(0x86) == 0) return 0;
+    /* 0x133b0: requires 5aaa/0x52 enabled bit 0 and calibrated bit 1.
+       Config loads with nonzero thresholds set runtime bit 1 (0xc0bf..). */
+    int jflags = cfg_get_byte(0x52);
+    if (!(jflags & 0x01)) return 0;
+    if (!(jflags & 0x02) && cfg_get_word(0x86) == 0) return 0;
 
     /* Button 0 edge path (0x133cc..0x13427).  Armed flag starts 1. */
     if (nm_joy_button(0)) {
@@ -2201,8 +2257,13 @@ int ui_poll_joystick(void) {
 void ui_mouse_click(int x, int y) {
     switch (g_state) {
     case ST_VERSION:
-    case ST_TITLE:
         ui_key(K_SPACE);
+        break;
+    case ST_TITLE:
+        /* Original mouse action 1 (0x137d6 -> 0x13860) calls 0x12b4c
+           directly, entering main menu without the key 15-tick wait. */
+        g_title_exit_timer = 0.0;
+        ui_enter_menu();
         break;
     case ST_MENU:
         for (int i = 0; i < 5; i++) {

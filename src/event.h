@@ -11,5 +11,6 @@ void set_event(int idx, int val);
 int  event_get(int idx);
 void event_sync_input_flag(void);
 void events_reset(void);
+void event_arm_pending(void);
 
 #endif

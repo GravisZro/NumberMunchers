@@ -79,6 +79,7 @@ void ui_text_input(const char *s);
 void ui_update(double dt);
 void ui_mouse_click(int x, int y);
 int  ui_poll_joystick(void);
+void ui_joy_repeat_adjust(int delta);
 
 /* Hardware input bridge implemented in main.c (SDL2). */
 int  nm_joy_present(void);

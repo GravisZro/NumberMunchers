@@ -241,7 +241,7 @@ int board_clear_check_a183(void) {
         attract_board_complete();
         return 0;
     }
-    if (!g_game.game_over && !g_level_clear_pending) {
+    if (!g_level_clear_pending) {
         g_level_clear_pending = 1;
         g_level_clear_stage = 0;
         g_level_clear_wait_ticks = 0;
@@ -376,6 +376,7 @@ static void muncher_idle_9aa1(void) {
         mj->reload = 1;
         mj->count = 1;
     }
+    event_arm_pending();
     Entity *m = &g_game.entities[0];
     m->frame = 15;
     game_set_muncher_redraw(1); /* 0x9ada */
@@ -387,7 +388,6 @@ static void muncher_idle_9aa1(void) {
 static void muncher_move_8bba(int dir) {
     Entity *m = &g_game.entities[0];
     int cell = m->cell;
-    if (cell < 0) return;
     int col = cell_col(cell), row = cell_row(cell);
     int frame_base = 2;
     if (dir == 0) { row--; frame_base = 2; }
@@ -525,23 +525,15 @@ static void muncher_spawn_95e3(void) {
     if (!board_clear_check_a183()) return;
     Entity *m = &g_game.entities[0];
     int cell = current_job_extra(4);
-    if (cell < 0 || cell >= NCELLS) {
-        cell = pick_inner_cell();
-        set_job_extra(4, cell);
-    }
     for (int i = 1; i <= troggle_get_count(); i++) {
         Entity *t = &g_game.entities[i];
         if (t->cell == cell || t->target_cell == cell) return; /* retry next tick */
     }
-    m->active = 1;
-    m->species = 0;
-    m->cell = cell;
-    m->target_cell = -1;
-    m->x = m->tx = cell_x(cell);
-    m->y = m->ty = cell_y(cell);
+    /* 0x968b..0x9697: only frame, cell and redraw flag are set; original
+       leaves the muncher's current pixel coordinates/target untouched. */
     m->frame = 15;
-    m->moving = 0;
-    game_set_muncher_redraw(1); /* 0x9697 */
+    m->cell = cell;
+    game_set_muncher_redraw(1);
     mark_cell_a15d(cell);
     input_clear();
     Job *mj = job_find(4);
@@ -551,6 +543,7 @@ static void muncher_spawn_95e3(void) {
         mj->reload = 1;
         mj->count = 1;
     }
+    event_arm_pending(); /* pSetJob mask=1 arms 0x2bf2 */
     sound_event(12); /* 0x96ae: muncher respawn/collision job begins */
 }
 
@@ -569,7 +562,8 @@ static void munch_completion_93a9(void) {
         set_icon_state_9a3e(1);
         add_score_original();
         muncher_idle_9aa1();
-        if (!g_game.game_over) board_clear_check_a183();
+        /* 0x93f2 calls 0xa183 unconditionally. */
+        board_clear_check_a183();
     } else if (val < 0) {
         int dead_cell = g_game.munch_cell;
         /* Original modal 0x1056:0x22 derives the displayed value from the
@@ -678,7 +672,9 @@ void safe_zone_handler_9937(int idx) {
 /* Initialize a level's entities and jobs */
 static void start_level_jobs(int start_cell) {
     jobs_reset();
-    troggle_reset_saved_cells();
+    /* 0x8b14 sets DS:17fe = 1; DS:64e saved troggle cells are neither
+       cleared here nor anywhere else in the original. */
+    game_set_input_ready(1);
     events_reset();
     g_icon_state = 2;
     g_hide_level = 0;
@@ -744,7 +740,8 @@ static void start_level_jobs(int start_cell) {
         int r = nm_rand(0, 100), acc = 0, sp = 1;
         for (int k = 0; k < 5; k++) {
             acc += weights[k];
-            if (r < acc) { sp = k + 1; break; }
+            /* 0x8f53..0x8f59: subtract weight, continue only while > 0. */
+            if (r <= acc) { sp = k + 1; break; }
         }
         if (sp < 1 || sp > 5) sp = 1;
         t->species = sp;
@@ -1207,13 +1204,8 @@ void game_key(int key) {
         attract_request_exit();
         return;
     }
-    if (g_msg_modal) {
-        if (key == K_SPACE || key == K_ENTER || key == K_ESC)
-            g_msg_modal = 0;
-        return;
-    }
     if (g_game.quit_confirm) {
-        /* 0xc5b3 + 0x1218:0x0def generic Yes/No dialog.  Left/Y/y select
+        /* 0xc5b3 + 0x1218:0xdef generic Yes/No dialog.  Left/Y/y select
            Yes, Right/N/n select No, Enter confirms the current selection,
            Esc cancels, and other keys are ignored. */
         if (key == K_LEFT || key == 'y' || key == 'Y') {
@@ -1227,9 +1219,12 @@ void game_key(int key) {
             g_quit_sel = 2;
         } else {
             /* Any other non-selection key confirms the current choice like
-               the generic 0x1218:0xdef widget. */
+               the generic 0x1218:0xdef widget.  Original calls 0x88b2 and
+               proceeds through the normal end-of-game name/Hall/play-again
+               sequence (no direct abort-to-menu shortcut). */
             if (g_quit_sel == 1) {
                 g_game.quit_confirm = 0;
+                g_msg_modal = 0;
                 g_game.aborted = 1;
                 g_game.game_over = 1;
                 g_game.game_over_timer = 1;
@@ -1237,6 +1232,17 @@ void game_key(int key) {
                 g_game.quit_confirm = 0;
             }
             g_quit_sel = 2;
+        }
+        return;
+    }
+    if (g_msg_modal) {
+        /* 0x10582/0x109e3: ESC opens the 0xc5b3 quit confirmation in normal
+           play; Space/Enter (and ESC in demo) dismisses the modal. */
+        if (key == K_ESC && !game_attract_active()) {
+            g_game.quit_confirm = 1;
+            g_quit_sel = 2;
+        } else if (key == K_SPACE || key == K_ENTER || key == K_ESC) {
+            g_msg_modal = 0;
         }
         return;
     }

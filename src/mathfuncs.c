@@ -217,8 +217,8 @@ static int gen_ineq_result(int T, int rel, int want_valid) {
     }
 }
 
-/* 0x10151: composite number from primes[idx]+1 up to primes[idx+2]-2,
-   rejecting the prime at primes[idx+1]. */
+/* 0x10151: composite number from primes[idx]+1 while below primes[idx+2]
+   (excluding primes[idx+1]); range hi is exclusive. */
 static int composite_between_primes(int idx) {
     int lo = (int)nm_primes[idx] + 1;
     int range = (int)nm_primes[idx + 2] - (int)nm_primes[idx] - 1;

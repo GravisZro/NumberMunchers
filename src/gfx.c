@@ -1,6 +1,7 @@
 #include "gfx.h"
 #include <string.h>
 #include <stdlib.h>
+#include <time.h>
 
 uint8_t g_fb[SCREEN_W * SCREEN_H];
 uint8_t g_pal[768];
@@ -596,7 +597,16 @@ static void eff_build_9(int mode, int speed)
     int total = (cols + 1) * (rows + 1);
     uint8_t *visited = (uint8_t *)calloc((size_t)total + 2u, 1u);
     if (!visited) return;
-    if (!g_eff_seed_set) g_eff_seed = 0;
+    if (!g_eff_seed_set) {
+        /* Original 0x1fafc seeds effect 9 from BIOS timer low word when
+           effect 9 is selected.  Use a host clock-derived varying seed. */
+        uint16_t seed = (uint16_t)((uint32_t)time(NULL) ^
+                                   (uint32_t)(uintptr_t)&g_eff_seed);
+        g_eff_seed = seed;
+        g_eff_rng_lo = seed;
+        g_eff_rng_hi = 0;
+        g_eff_seed_set = 1;
+    }
     g_eff_rng_lo = g_eff_seed;
     g_eff_rng_hi = 0;
     for (int iter = 0; iter < total; iter++) {
@@ -934,5 +944,6 @@ void gfx_draw_text(int x, int y, const char *s, uint8_t color, int font) {
 
 void gfx_draw_text_centered(int y, const char *s, uint8_t color, int font) {
     int w = gfx_text_width(s, font);
-    gfx_draw_text((SCREEN_W - w) / 2, y, s, color, font);
+    /* Original 0xabf5 uses screen width 319 (right edge), i.e. 159-w/2. */
+    gfx_draw_text((SCREEN_W - 1 - w) / 2, y, s, color, font);
 }

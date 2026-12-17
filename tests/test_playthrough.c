@@ -206,6 +206,8 @@ static void prepare_original_prime_factor(int shown)
 
 static void setup_original_vm_action(int mode, uint32_t seed, int action)
 {
+    /* C process state must start like a fresh DOS process for this VM. */
+    troggle_reset_saved_cells();
     g_vm = orig_vm_open(g_exe);
     if (!g_vm) {
         fprintf(stderr, "Unable to load original executable: %s\n", g_exe);

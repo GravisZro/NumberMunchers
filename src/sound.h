@@ -31,6 +31,7 @@ void sound_set_scene_bank_active(int active);
 void sound_toggle_speaker(void);
 int  sound_get_adli_bank(void);
 int  sound_get_scene_bank_active(void);
+int  sound_base_loaded(void);
 /* Optional test instrumentation: reports each accepted stream submission
    (stream id, effect delay in ms, 0=stop/1=effect/2=score). */
 void sound_set_event_observer(void (*obs)(int stream, int delay_ms, int kind));
