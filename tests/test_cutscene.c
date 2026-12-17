@@ -214,7 +214,7 @@ static void ref_clear_rect(uint8_t *surface, const RefRect *r)
     int bb = r->bottom > SCREEN_H ? SCREEN_H : r->bottom;
     if (l >= rr || t >= bb) return;
     for (int y = t; y < bb; y++)
-        memset(surface + y * SCREEN_W + l, 3, (size_t)(rr - l));
+        memset(surface + y * SCREEN_W + l, 0, (size_t)(rr - l));
 }
 
 static void ref_blit_actor(uint8_t *surface, uint32_t actor_lin,
@@ -241,6 +241,34 @@ static void ref_blit_actor(uint8_t *surface, uint32_t actor_lin,
     }
 }
 
+static void ref_blit_actor_prev(uint8_t *surface, uint32_t actor_lin)
+{
+    /* Previous state block copied by 0x6907: x/y at +0x36/+0x34, BTMP
+       descriptor copy at +0x48 (id,a,b,c,d).  The test harness stores the
+       raw NMCGA PCX resource id in the descriptor's first dword. */
+    int ax = rds16(actor_lin + 0x36);
+    int ay = rds16(actor_lin + 0x34);
+    uint32_t id = (uint32_t)rds16(actor_lin + 0x48) |
+                  ((uint32_t)rds16(actor_lin + 0x4a) << 16);
+    int a = rds16(actor_lin + 0x4c);
+    int b = rds16(actor_lin + 0x4e);
+    int c = rds16(actor_lin + 0x50);
+    int d = rds16(actor_lin + 0x52);
+    const NmPcx *pcx = nm_get_pcx((int)id);
+    if (!pcx) return;
+    int w = d - b + 1, h = c - a + 1;
+    if (w <= 0 || h <= 0) return;
+    for (int y = 0; y < h; y++) {
+        int dy = ay + y, syp = a + y;
+        if (dy < 0 || dy >= SCREEN_H || syp < 0 || syp >= pcx->h) continue;
+        for (int x = 0; x < w; x++) {
+            int dx = ax + x, sxp = b + x;
+            if (dx < 0 || dx >= SCREEN_W || sxp < 0 || sxp >= pcx->w) continue;
+            surface[dy * SCREEN_W + dx] = pcx->pixels[syp * pcx->w + sxp];
+        }
+    }
+}
+
 static void ref_apply_tick(uint8_t *surface, const uint16_t *ptr_off,
                            const uint16_t *ptr_seg, int n, const NmBtmp *bt)
 {
@@ -251,28 +279,37 @@ static void ref_apply_tick(uint8_t *surface, const uint16_t *ptr_off,
         int prev_vis = rd16(lin + 0x32) != 0;
         int cur_vis = rd16(lin + 2) != 0;
         if (!prev_vis && !cur_vis) continue;
-        int moved = rds16(lin + 0x34) != rds16(lin + 4) ||
-                    rds16(lin + 0x36) != rds16(lin + 6);
         RefRect pr, cr, dirty[2];
         int hp = prev_vis && ref_rect(lin, 0x30, &pr);
         int hc = cur_vis && ref_rect(lin, 0x00, &cr);
+        int changed = hp && hc &&
+                      (pr.left != cr.left || pr.top != cr.top ||
+                       pr.right != cr.right || pr.bottom != cr.bottom);
         int nd = 0;
-        if (prev_vis && (!cur_vis || moved) && hp) dirty[nd++] = pr;
+        if (prev_vis && (!cur_vis || changed) && hp) dirty[nd++] = pr;
         if (cur_vis && hc) dirty[nd++] = cr;
         if (!nd) continue;
-        if (prev_vis && (!cur_vis || moved) && hp)
+        if (prev_vis && (!cur_vis || changed) && hp)
             ref_clear_rect(surface, &pr);
         if (cur_vis && hc) ref_clear_rect(surface, &cr);
         memcpy(temp, surface, sizeof(temp));
         for (int i = n - 1; i >= 0; i--) {
             uint32_t alin = (uint32_t)ptr_seg[i] * 16u + ptr_off[i];
-            if (rd16(alin + 2) == 0 || rd16(alin + 0x96) != 0) continue;
+            int use_prev = (i > s);
+            if (use_prev) {
+                if (rd16(alin + 0x32) == 0) continue;
+            } else {
+                if (rd16(alin + 2) == 0 || rd16(alin + 0x96) != 0) continue;
+            }
             RefRect ar;
-            if (!ref_rect(alin, 0, &ar)) continue;
+            if (!ref_rect(alin, use_prev ? 0x30 : 0, &ar)) continue;
             int hits = 0;
             for (int d = 0; d < nd; d++)
                 if (ref_intersects(&ar, &dirty[d])) { hits = 1; break; }
-            if (hits) ref_blit_actor(temp, alin, bt);
+            if (hits) {
+                if (use_prev) ref_blit_actor_prev(temp, alin);
+                else ref_blit_actor(temp, alin, bt);
+            }
         }
         for (int d = 0; d < nd; d++) {
             const RefRect *r = &dirty[d];
@@ -329,7 +366,7 @@ static void test_scene_vm_render_timing_audio(void)
         g_scene_image = scene_images[si];
         uint8_t *ref = (uint8_t *)malloc(SCREEN_W * SCREEN_H);
         if (!ref) { g_failures++; return; }
-        memset(ref, 3, SCREEN_W * SCREEN_H);
+        memset(ref, 0, SCREEN_W * SCREEN_H);
 
         int orig_done = -1, c_done = -1;
         uint16_t prev_log = 0;

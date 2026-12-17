@@ -79,3 +79,8 @@
   (immediate-mode full redraw is pixel-equivalent).
 * Conditional network/product-license screens in `0xcdf6`; CPU-bound startup
   logo animation timing is still stepped at 60 Hz (intentional).
+
+Render-order audit (2026-12-17): see `re/notes/render_order_audit.md` for
+z-order findings/fixes (quit-confirm over modal, demo modal prompt, scene
+previous-state compositing, opcode callback/dirty ordering, scene clear index,
+banner/safe-marker order) and remaining pixel-equivalent/latent differences.

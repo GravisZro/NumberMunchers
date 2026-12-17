@@ -49,8 +49,10 @@ static void scene_clear_rect(uint8_t *surface, const SceneRect *r) {
     int rr = r->right > SCREEN_W ? SCREEN_W : r->right;
     int b = r->bottom > SCREEN_H ? SCREEN_H : r->bottom;
     if (l >= rr || t >= b) return;
+    /* Original 0x10cf:9 -> 0xa82b fills palette index 0 (white via the
+       cutscene DAC entry-0 white override), not index 3. */
     for (int y = t; y < b; y++)
-        memset(surface + y * SCREEN_W + l, 3, (size_t)(rr - l));
+        memset(surface + y * SCREEN_W + l, 0, (size_t)(rr - l));
 }
 
 static void scene_blit_actor(uint8_t *surface, const SceneActor *a, int scene_image) {
@@ -83,7 +85,7 @@ static void scene_blit_actor(uint8_t *surface, const SceneActor *a, int scene_im
 }
 
 void scene_reset_surface(void) {
-    memset(g_scene_surface, 3, sizeof(g_scene_surface));
+    memset(g_scene_surface, 0, sizeof(g_scene_surface));
 }
 
 /* Apply original retained-surface paint events. Baked pieces remain in the
@@ -95,27 +97,31 @@ void scene_apply_paint_events(const SceneScript *scene, int scene_image) {
         int prev_vis = ev->previous_actor.visible && !ev->previous_actor.ended;
         int cur_vis = ev->actor.visible && !ev->actor.ended;
         if (!prev_vis && !cur_vis) continue;
-        int moved = ev->previous_actor.x != ev->actor.x ||
-                    ev->previous_actor.y != ev->actor.y;
         SceneRect dirty[2];
         int nd = 0;
         SceneRect pr, cr;
         int have_pr = prev_vis && scene_actor_rect(&ev->previous_actor, scene_image, &pr);
         int have_cr = cur_vis && scene_actor_rect(&ev->actor, scene_image, &cr);
-        if (prev_vis && (!cur_vis || moved) && have_pr)
+        int changed = have_pr && have_cr &&
+                      (pr.left != cr.left || pr.top != cr.top ||
+                       pr.right != cr.right || pr.bottom != cr.bottom);
+        if (prev_vis && (!cur_vis || changed) && have_pr)
             dirty[nd++] = pr;
         if (cur_vis && have_cr)
             dirty[nd++] = cr;
         if (!nd) continue;
-        if (prev_vis && (!cur_vis || moved) && have_pr)
+        if (prev_vis && (!cur_vis || changed) && have_pr)
             scene_clear_rect(g_scene_surface, &pr);
         if (cur_vis && have_cr)
             scene_clear_rect(g_scene_surface, &cr);
         memcpy(g_scene_temp, g_scene_surface, sizeof(g_scene_surface));
-        /* Original scene+6 list is traversed head (last-created thread) to
-           tail (first-created thread), opposite to the script thread order. */
+        /* Original 0x62ab/0x6e6c order: newer actors (higher creation index)
+           are restored from their previous state block; the target and older
+           actors use the current state block. */
         for (int i = scene->actor_count - 1; i >= 0; i--) {
-            const SceneActor *a = &scene->actors[i];
+            const SceneActor *a = (i > ev->actor_index)
+                                  ? &scene->previous_actors[i]
+                                  : &scene->actors[i];
             if (!a->visible || a->ended) continue;
             SceneRect ar;
             if (!scene_actor_rect(a, scene_image, &ar)) continue;
@@ -156,14 +162,15 @@ static void draw_level_cartoon(const GameRenderState *st) {
 
 /* ---------- rendering ---------- */
 static void draw_safe_markers(int x, int y, uint8_t color) {
-    gfx_fill_rect(x + 1, y + 1, x + 9, y + 1, color);
+    /* Original 0x11080 order: TL v+h, TR h+v, BR v+h, BL v+h. */
     gfx_fill_rect(x + 1, y + 1, x + 1, y + 9, color);
+    gfx_fill_rect(x + 1, y + 1, x + 9, y + 1, color);
     gfx_fill_rect(x + 39, y + 1, x + 47, y + 1, color);
     gfx_fill_rect(x + 47, y + 1, x + 47, y + 9, color);
-    gfx_fill_rect(x + 1, y + 29, x + 9, y + 29, color);
-    gfx_fill_rect(x + 1, y + 21, x + 1, y + 29, color);
-    gfx_fill_rect(x + 39, y + 29, x + 47, y + 29, color);
     gfx_fill_rect(x + 47, y + 21, x + 47, y + 29, color);
+    gfx_fill_rect(x + 39, y + 29, x + 47, y + 29, color);
+    gfx_fill_rect(x + 1, y + 21, x + 1, y + 29, color);
+    gfx_fill_rect(x + 1, y + 29, x + 9, y + 29, color);
 }
 
 static const char *rule_text(char *buf, size_t n) {
@@ -277,7 +284,15 @@ static void draw_game_modal(uint8_t white) {
         snprintf(line2, sizeof(line2), "Trogglus %s.", spname);
         gfx_draw_text(164 - (int)strlen(line1) * 8 / 2, base, line1, white, 8);
         gfx_draw_text(164 - (int)strlen(line2) * 8 / 2, base + 10, line2, white, 8);
-        draw_center_164(base + 20, "Press SPACE BAR to continue", white);
+        if (!st.attract_active) {
+            /* 0x1097b/0x1056c: width from "Press SPACE BAR to continue"
+               (27 chars) at 0x1298, but 0x12f14 draws DS:0x17d1
+               "Press Space Bar to continue." at that x. */
+            static const char *wstr = "Press SPACE BAR to continue";
+            int px = (0x120 - (int)strlen(wstr) * 8) / 2 + 0x14;
+            gfx_draw_text(px, base + 20, "Press Space Bar to continue.",
+                          white, 8);
+        }
         return;
     }
     if (st.msg_kind != 0) return;
@@ -316,7 +331,12 @@ static void draw_game_modal(uint8_t white) {
         snprintf(line, sizeof(line), "Oops!  \"%s=%d\"", expr, st.msg_result);
         draw_center_164(base + 5, line, white);
     }
-    draw_center_164(base + 20, "Press SPACE BAR to continue", white);
+    if (!st.attract_active) {
+        static const char *wstr = "Press SPACE BAR to continue";
+        int px = (0x120 - (int)strlen(wstr) * 8) / 2 + 0x14;
+        gfx_draw_text(px, base + 20, "Press Space Bar to continue.",
+                      white, 8);
+    }
 }
 
 static void game_draw_board_scene(int attract, int entry_wipe_stage) {
@@ -419,20 +439,16 @@ static void game_draw_board_scene(int attract, int entry_wipe_stage) {
     }
 
     if (st.hide_level) {
-        /* 0x11869: left-edge vertical "Troggle!" banner: outline rectangle
-           (0,62)-(15,136), then "Trogg" at y=67 and "le!" at y=108. */
-        gfx_rect(0, 62, 15, 136, white);
+        /* 0x11869: draws "Trogg" at y=67 and "le!" at y=108, then the
+           outline rectangle (0,62)-(15,136). */
         draw_vertical_text(5, 67, "Trogg", white);
         draw_vertical_text(5, 108, "le!", white);
+        gfx_rect(0, 62, 15, 136, white);
     }
     if (g_game.paused) {
         /* 0x11df6: left-edge vertical "Time out" banner */
         gfx_rect(0, 62, 15, 136, white);
         draw_vertical_text(5, 67, "Time out", white);
-    }
-    if (g_game.quit_confirm) {
-        /* 0x0c5b3 prompt box + generic Yes/No choice widget. */
-        ui_draw_quit_confirm(st.quit_sel);
     }
     if (st.msg_modal) {
         /* Original modals use the board palette/text-box geometry from
@@ -445,6 +461,12 @@ static void game_draw_board_scene(int attract, int entry_wipe_stage) {
         gfx_fill_rect(20, 150, 300, 170, 0);
         gfx_rect(20, 150, 300, 170, white);
         gfx_draw_text(x, 156, g_game.message, white, 8);
+    }
+    if (g_game.quit_confirm) {
+        /* 0xc5b3 prompt box + generic Yes/No choice widget is drawn on top
+           of the wrong-answer/eaten modal when ESC was pressed there, and on
+           top of the board for ordinary in-game ESC. */
+        ui_draw_quit_confirm(st.quit_sel);
     }
 }
 

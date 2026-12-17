@@ -1065,12 +1065,14 @@ void game_update(int ticks) {
         while (g_scene_accum >= step && g_scene_active) {
             g_scene_accum -= step;
             scene_tick(&g_scene);
-            if (g_scene.valid) scene_apply_paint_events(&g_scene, g_scene_image);
+            /* Original 0x62ab first executes all actor VMs (dispatching
+               opcode-0D callbacks immediately), then runs the paint pass. */
             for (int i = 0; i < g_scene.callback_count; i++) {
                 uint16_t ev = g_scene.callbacks[i];
                 if (ev <= 0xff)
                     sound_event((int)ev); /* DS:138a adds +3 to active bank */
             }
+            if (g_scene.valid) scene_apply_paint_events(&g_scene, g_scene_image);
             if (g_scene.finished || !g_scene.valid) {
                 /* 0xf2f7/0x0f3b5: hold last frame for up to 50 PIT ticks. */
                 g_scene_phase = SCENE_TEARDOWN_HOLD;

@@ -525,8 +525,11 @@ static void ref_draw_modal(RefFb *fb)
         snprintf(l2, sizeof(l2), "Trogglus %s.", spname);
         ref_text8_centered_164(fb, base, l1, white);
         ref_text8_centered_164(fb, base + 10, l2, white);
-        ref_text8_centered_164(fb, base + 20,
-                               "Press SPACE BAR to continue", white);
+        if (!rd8_ds(DS_DEMO_FLAG)) {
+            static const char *wstr = "Press SPACE BAR to continue";
+            int px = (0x120 - (int)strlen(wstr) * 8) / 2 + 0x14;
+            ref_text8(fb, px, base + 20, "Press Space Bar to continue.", white);
+        }
         return;
     }
     /* Wrong-answer modal: original job 4 extra holds the dead cell. */
@@ -578,8 +581,11 @@ static void ref_draw_modal(RefFb *fb)
             ref_text8_centered_164(fb, base + 10, ex, white);
         }
     }
-    ref_text8_centered_164(fb, base + 20,
-                           "Press SPACE BAR to continue", white);
+    if (!rd8_ds(DS_DEMO_FLAG)) {
+        static const char *wstr = "Press SPACE BAR to continue";
+        int px = (0x120 - (int)strlen(wstr) * 8) / 2 + 0x14;
+        ref_text8(fb, px, base + 20, "Press Space Bar to continue.", white);
+    }
 }
 
 static void ref_draw_board(RefFb *fb)

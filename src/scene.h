@@ -31,6 +31,7 @@ typedef struct {
 typedef struct {
     SceneActor previous_actor;
     SceneActor actor;
+    int actor_index;
     int dirty;
 } ScenePaintEvent;
 
@@ -42,6 +43,7 @@ typedef struct {
     ScenePaintEvent events[16];
     int event_count;
     SceneThread threads[16];
+    SceneActor previous_actors[16];
     int thread_count;
     const uint8_t *script;
     size_t script_size;

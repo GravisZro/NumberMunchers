@@ -887,3 +887,8 @@ Ghidra conformance audit (2026-12-17): headless Ghidra 11.1.2 was run over
 `NM_UNP.EXE` (825 functions, 823 decompiled) and compared to `src/`; see
 `re/notes/ghidra_audit.md` and `re/tools/ghidra/` for the full methodology,
 fixed mismatches, and residual platform/latent exclusions.
+
+Render-order audit (2026-12-17): see `re/notes/render_order_audit.md` for
+z-order findings/fixes (quit-confirm over modal, demo modal prompt, scene
+previous-state compositing, opcode callback/dirty ordering, scene clear index,
+banner/safe-marker order) and remaining pixel-equivalent/latent differences.

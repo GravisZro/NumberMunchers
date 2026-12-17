@@ -224,7 +224,9 @@ static int execute_thread(SceneScript *s, SceneThread *t) {
             break;
         case 0xfe:
             if (len != 4) return 0;
-            t->dirty = 1;
+            /* 0x6dbf: only invokes actor+0x90 callback when installed; the
+               shipped scripts never install one and null callback does not
+               request a repaint. */
             t->position += len;
             break;
         case 0xff:
@@ -263,12 +265,14 @@ void scene_tick(SceneScript *s) {
             ScenePaintEvent *ev = &s->events[s->event_count++];
             ev->previous_actor = t->previous_actor;
             ev->actor = t->actor;
+            ev->actor_index = i;
             ev->dirty = t->dirty;
         }
         if (!s->valid) break;
     }
     for (int i = 0; i < s->thread_count; i++) {
         s->actors[i] = s->threads[i].actor;
+        s->previous_actors[i] = s->threads[i].previous_actor;
     }
     /* Opcode 0x0c stores actor+0x30, but the original scene painter never
        reads it; keep script thread order (the linked-list draw order is the
