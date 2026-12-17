@@ -66,6 +66,8 @@ static AppState g_last_draw_state = (AppState)-1;
    2=Hall phase 1 (cyan edge-in via 0x12b1f), 3=Hall phase 2 (black centre-out). */
 static int g_ui_wipe_mode;
 static int g_ui_wipe_fresh;
+static int g_title_sound13_pending;
+int g_attract_splash_sound13_pending;
 /* Set Content working copy/dialog state (0x1489c / 0x141e4 / 0x15228). */
 static uint8_t g_content_backup[CFG_SIZE];
 static int g_content_dialog;      /* 0=table, 1=range, 2=maxmult, 3=other ops, 4=help */
@@ -322,6 +324,7 @@ void ui_enter_title(void) {
     g_state = ST_TITLE;
     g_attract_idle = 0.0;
     g_version_timer = 0.0;
+    g_title_sound13_pending = 0;
     /* Action 1 setup at 0x1289d calls 0x1218:0x99f (cyan edge-in Wipe)
        then 0x1220d (black/index-0 centre-out Wipe) before drawing title. */
     if (g_last_draw_state != (AppState)-1) {
@@ -366,8 +369,10 @@ void ui_update(double dt) {
                 } else {
                     g_ui_wipe_mode = 0;
                     /* 0x128aa: action-1 title setup plays event 12 after the
-                       cyan/black wipes and before drawing the title PCX. */
+                       cyan/black wipes and before drawing the title PCX,
+                       then event 13 after the title draw/job setup. */
                     sound_event(12);
+                    g_title_sound13_pending = 1;
                 }
             }
         }
@@ -698,6 +703,10 @@ void ui_draw_attract_hall(int mode) {
 
 void ui_draw_attract_splash(void) {
     draw_title();
+    if (g_attract_splash_sound13_pending) {
+        g_attract_splash_sound13_pending = 0;
+        sound_event(13);
+    }
 }
 
 static void draw_info(void) {
@@ -1342,6 +1351,10 @@ void ui_draw(void) {
     case ST_PLAY_AGAIN: draw_play_again(); break;
     }
     if (gfx_transition_active()) gfx_transition_apply();
+    if (g_state == ST_TITLE && g_title_sound13_pending) {
+        g_title_sound13_pending = 0;
+        sound_event(13);
+    }
     if (g_cfg_save_error) draw_save_error_dialog();
     g_last_draw_state = g_state;
 }
@@ -1565,6 +1578,38 @@ static void update_content_from_keys(int key) {
     }
 }
 
+/* Generic numbered list widget 0xe00b key semantics (simple visible-list
+   path): Up/Left previous (wrapping), Down/Right next (wrapping), Home/End,
+   and 0..9 direct item selection.  Returns 1 when the key was consumed and
+   stores the new 0-based selection in *sel. */
+static int ui_list_nav_key(int key, int count, int *sel)
+{
+    if (count <= 0) return 0;
+    if (key == K_UP || key == K_LEFT) {
+        *sel = (*sel <= 0) ? count - 1 : *sel - 1;
+        return 1;
+    }
+    if (key == K_DOWN || key == K_RIGHT) {
+        *sel = (*sel >= count - 1) ? 0 : *sel + 1;
+        return 1;
+    }
+    if (key == K_HOME) { *sel = 0; return 1; }
+    if (key == K_END) { *sel = count - 1; return 1; }
+    if (key >= '0' && key <= '9') {
+        int k = key;
+        if (*sel == 0) {
+            int threshold = k - 0x26;
+            if (count >= threshold) k += 0x0a;
+        }
+        int idx = k - 0x30;
+        if (idx > 0 && idx <= count) {
+            *sel = idx - 1;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 void ui_key(int key) {
     if (g_cfg_save_error) {
         g_cfg_save_error = 0;
@@ -1573,7 +1618,7 @@ void ui_key(int key) {
     switch (g_state) {
     case ST_VERSION:
         g_version_timer = 0.0;
-        g_state = ST_TITLE;
+        ui_enter_title();
         break;
     case ST_TITLE:
         g_saved_palette[0] = g_saved_palette[0]; /* keep */
@@ -1581,9 +1626,14 @@ void ui_key(int key) {
         break;
     case ST_MENU:
         g_attract_idle = 0.0;
-        if (key == K_UP) g_menu_sel = (g_menu_sel <= 1) ? 5 : g_menu_sel - 1;
-        else if (key == K_DOWN) g_menu_sel = (g_menu_sel >= 5) ? 1 : g_menu_sel + 1;
-        else if (key == K_ENTER || key == K_SPACE) {
+        {
+            int sel = g_menu_sel - 1;
+            if (ui_list_nav_key(key, 5, &sel)) {
+                g_menu_sel = sel + 1;
+                break;
+            }
+        }
+        if (key == K_ENTER || key == K_SPACE) {
             switch (g_menu_sel) {
             case 1:
                 g_prompt_return = 1; /* No selected initially? original starts? */
@@ -1633,9 +1683,8 @@ void ui_key(int key) {
         }
         break;
     case ST_MODE_SELECT:
-        if (key == K_UP) g_mode_sel = (g_mode_sel + g_mode_count - 1) % g_mode_count;
-        else if (key == K_DOWN) g_mode_sel = (g_mode_sel + 1) % g_mode_count;
-        else if (key == K_ENTER || key == K_SPACE) {
+        if (ui_list_nav_key(key, g_mode_count, &g_mode_sel)) break;
+        if (key == K_ENTER || key == K_SPACE) {
             if (g_mode_sel >= 0 && g_mode_sel < g_mode_count) {
                 int mode = g_mode_list[g_mode_sel];
                 cfg_set_word(0x15e, mode);
@@ -1647,9 +1696,8 @@ void ui_key(int key) {
         }
         break;
     case ST_HOF_SELECT:
-        if (key == K_UP) g_hof_sel = (g_hof_sel + g_mode_count - 1) % g_mode_count;
-        else if (key == K_DOWN) g_hof_sel = (g_hof_sel + 1) % g_mode_count;
-        else if (key == K_ENTER || key == K_SPACE) {
+        if (ui_list_nav_key(key, g_mode_count, &g_hof_sel)) break;
+        if (key == K_ENTER || key == K_SPACE) {
             int mode = g_mode_list[g_hof_sel];
             g_hall_return = ST_MENU;
             g_hof_highlight = -1;
@@ -1717,10 +1765,15 @@ void ui_key(int key) {
         }
         break;
     case ST_OPTIONS:
-        if (key == K_UP) g_opt_sel = (g_opt_sel <= 1) ? 6 : g_opt_sel - 1;
-        else if (key == K_DOWN) g_opt_sel = (g_opt_sel >= 6) ? 1 : g_opt_sel + 1;
-        else if (key == K_ESC) ui_enter_menu();
-        else if (key == K_ENTER || key == K_SPACE) {
+        if (key == K_ESC) { ui_enter_menu(); break; }
+        {
+            int sel = g_opt_sel - 1;
+            if (ui_list_nav_key(key, 6, &sel)) {
+                g_opt_sel = sel + 1;
+                break;
+            }
+        }
+        if (key == K_ENTER || key == K_SPACE) {
             switch (g_opt_sel) {
             case 1: ui_enter_option_difficulty(); break;
             case 2: ui_enter_option_content(); break;
@@ -1740,9 +1793,8 @@ void ui_key(int key) {
         }
         break;
     case ST_OPT_DIFFICULTY:
-        if (key == K_UP) g_opt_sub_sel = (g_opt_sub_sel + 10) % 11;
-        else if (key == K_DOWN) g_opt_sub_sel = (g_opt_sub_sel + 1) % 11;
-        else if (key == K_ENTER || key == K_SPACE) {
+        if (ui_list_nav_key(key, 11, &g_opt_sub_sel)) break;
+        if (key == K_ENTER || key == K_SPACE) {
             apply_difficulty_preset(g_opt_sub_sel);
             ui_save_cfg();
             ui_enter_options();
@@ -1777,9 +1829,8 @@ void ui_key(int key) {
             }
             break;
         }
-        if (key == K_UP) g_opt_sub_sel = (g_opt_sub_sel + 6) % 7;
-        else if (key == K_DOWN) g_opt_sub_sel = (g_opt_sub_sel + 1) % 7;
-        else if (key == K_ENTER || key == K_SPACE) {
+        if (ui_list_nav_key(key, 7, &g_opt_sub_sel)) break;
+        if (key == K_ENTER || key == K_SPACE) {
             if (g_opt_sub_sel < 6) {
                 ui_enter_option_erase_mode(g_opt_sub_sel);
             } else {
@@ -1792,11 +1843,9 @@ void ui_key(int key) {
         if (g_erase_entry_count == 0) {
             /* Empty HOF message is followed by a key wait and return. */
             ui_enter_option_erase();
-        } else if (key == K_UP) {
-            if (g_erase_entry_sel > 0) g_erase_entry_sel--;
-        } else if (key == K_DOWN) {
-            if (g_erase_entry_sel + 1 < g_erase_entry_count)
-                g_erase_entry_sel++;
+        } else if (ui_list_nav_key(key, g_erase_entry_count,
+                                   &g_erase_entry_sel)) {
+            break;
         } else if (key == K_SPACE || key == 0xfb) {
             erase_mode_delete_selected();
         } else if (key == K_ENTER) {

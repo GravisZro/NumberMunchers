@@ -801,6 +801,116 @@ static void test_hall_wait_and_erase_confirm(void)
     check_i32("erase all reset after confirm", g_erase_target, -1);
 }
 
+static void test_list_menu_inputs(void)
+{
+    snprintf(t_case, sizeof(t_case), "list_menu_inputs");
+    cfg_set_defaults();
+    ui_init();
+    ui_enter_menu();
+    check_i32("menu initial selection", g_menu_sel, 1);
+    ui_key(K_LEFT);
+    check_i32("menu left wraps to last", g_menu_sel, 5);
+    ui_key(K_RIGHT);
+    check_i32("menu right wraps to first", g_menu_sel, 1);
+    ui_key(K_END);
+    check_i32("menu end selects last", g_menu_sel, 5);
+    ui_key(K_HOME);
+    check_i32("menu home selects first", g_menu_sel, 1);
+    ui_key('3');
+    check_i32("menu digit selects item 3", g_menu_sel, 3);
+    check_i32("menu digit does not activate", g_state, ST_MENU);
+    ui_key('0');
+    check_i32("menu digit 0 ignored for 5-item list", g_menu_sel, 3);
+    check_i32("menu digit 0 does not activate", g_state, ST_MENU);
+
+    ui_enter_options();
+    ui_key(K_END);
+    check_i32("options end selects last", g_opt_sel, 6);
+    ui_key(K_LEFT);
+    check_i32("options left decrements", g_opt_sel, 5);
+    ui_key(K_RIGHT);
+    check_i32("options right increments", g_opt_sel, 6);
+    ui_key(K_HOME);
+    check_i32("options home selects first", g_opt_sel, 1);
+    ui_key('4');
+    check_i32("options digit selects item 4", g_opt_sel, 4);
+
+    cfg_set_defaults();
+    ui_enter_option_difficulty();
+    ui_key(K_END);
+    check_i32("difficulty end selects item 11", g_opt_sub_sel, 10);
+    ui_key(K_HOME);
+    check_i32("difficulty home selects item 1", g_opt_sub_sel, 0);
+    ui_key('5');
+    check_i32("difficulty digit selects item 5", g_opt_sub_sel, 4);
+    ui_key(K_RIGHT);
+    check_i32("difficulty right incremented", g_opt_sub_sel, 5);
+    ui_key(K_LEFT);
+    check_i32("difficulty left decremented", g_opt_sub_sel, 4);
+
+    ui_enter_mode_select(0);
+    int mc = g_mode_count;
+    ui_key(K_END);
+    check_i32("mode select end last", g_mode_sel, mc - 1);
+    ui_key(K_HOME);
+    check_i32("mode select home first", g_mode_sel, 0);
+    if (mc >= 2) {
+        ui_key('2');
+        check_i32("mode select digit 2 selects second", g_mode_sel, 1);
+        check_i32("mode select digit does not start game", g_state, ST_MODE_SELECT);
+    }
+    ui_enter_hof_select();
+    ui_key(K_END);
+    check_i32("hof select end last", g_hof_sel, mc - 1);
+    ui_key('1');
+    check_i32("hof select digit 1 selects first", g_hof_sel, 0);
+
+    ui_enter_option_erase();
+    ui_key(K_END);
+    check_i32("erase select end chooses ALL", g_opt_sub_sel, 6);
+    ui_key(K_HOME);
+    check_i32("erase select home chooses first", g_opt_sub_sel, 0);
+    ui_key('7');
+    check_i32("erase select digit 7 chooses ALL", g_opt_sub_sel, 6);
+}
+
+static int g_obs_events[16], g_obs_count;
+static void test_sound_obs(int stream, int delay_ms, int kind)
+{
+    (void)delay_ms; (void)kind;
+    if (g_obs_count < 16) g_obs_events[g_obs_count++] = stream;
+}
+
+static void test_title_intro_sound_events(void)
+{
+    snprintf(t_case, sizeof(t_case), "title_intro_sound_events");
+    cfg_set_defaults();
+    ui_init();
+    g_last_draw_state = (AppState)-1;
+    g_ui_wipe_mode = 0;
+    gfx_transition_cancel();
+    g_ui_trans_accum = 0.0;
+    ui_draw(); /* establish version screen as previous frame */
+    g_obs_count = 0;
+    sound_set_event_observer(test_sound_obs);
+    ui_key(K_SPACE); /* skip version wait -> action 1 title setup */
+    check_i32("version key enters title", g_state, ST_TITLE);
+    check_i32("version key starts title wipe", gfx_transition_active(), 1);
+    for (int i = 0; i < 120 && g_obs_count < 2; i++) {
+        ui_update(1.0 / 60.0);
+        ui_draw();
+    }
+    sound_set_event_observer(NULL);
+    check_i32("title action submitted two sound events", g_obs_count, 2);
+    if (g_obs_count >= 2) {
+        check_i32("title action sound 12 first", g_obs_events[0], 12);
+        check_i32("title intro sound 13 second", g_obs_events[1], 13);
+    }
+    check_i32("title state after wipes", g_state, ST_TITLE);
+    g_ui_wipe_mode = 0;
+    gfx_transition_cancel();
+}
+
 static void test_mouse_widget_selection(void)
 {
     snprintf(t_case, sizeof(t_case), "mouse_widget_selection");
@@ -1029,6 +1139,8 @@ int main(void)
     test_name_entry_flow();
     test_hall_wait_and_erase_confirm();
     test_mouse_widget_selection();
+    test_list_menu_inputs();
+    test_title_intro_sound_events();
     test_save_error_dialog_overlay();
     test_joystick_orig_oracle();
     if (g_failures) {

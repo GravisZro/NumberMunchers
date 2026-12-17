@@ -8,6 +8,8 @@
 #include "scheduler.h"
 #include <string.h>
 
+extern int g_attract_splash_sound13_pending;
+
 /* Attract/demo mode state. */
 static int g_attract_active;
 static int g_attract_phase = ATTRACT_BOARD;
@@ -67,6 +69,7 @@ void attract_controller_85c1(void) {
 
 
 static void game_start_demo_internal(int first_board) {
+    g_attract_splash_sound13_pending = 0;
     if (first_board) sound_stop_all();
     memset(&g_game, 0, sizeof(g_game));
     g_attract_active = 1;
@@ -224,6 +227,7 @@ void attract_update(int ticks) {
                 /* 0x128aa: action-1 title setup plays GSND event 12 before
                    drawing the title PCX/prompt. */
                 sound_event(12);
+                g_attract_splash_sound13_pending = 1;
                 g_attract_phase = ATTRACT_SPLASH;
                 g_attract_timer = orig_ticks_to_60hz(450);
                 if (g_attract_timer < 1) g_attract_timer = 1;

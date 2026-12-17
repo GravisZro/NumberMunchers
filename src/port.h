@@ -7,8 +7,9 @@
 
 /* Special keys (printable ASCII keys use their ASCII code) */
 enum {
-    K_UP = 0x100, K_DOWN, K_LEFT, K_RIGHT, K_F1, K_BACKSPACE = 8,
-    K_TAB = 9, K_ENTER = 13, K_ESC = 27, K_SPACE = 32
+    K_UP = 0x100, K_DOWN, K_LEFT, K_RIGHT, K_F1,
+    K_HOME, K_END, K_PGUP, K_PGDN,
+    K_BACKSPACE = 8, K_TAB = 9, K_ENTER = 13, K_ESC = 27, K_SPACE = 32
 };
 
 typedef enum {

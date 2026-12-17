@@ -804,3 +804,21 @@ are 584 checks; effects oracle is 16,164 checks.
   x=68 with baseline coordinates 80/90/100/115/125.  Added an original-vs-C
   pixel oracle for the dialog (70 UI screens) and white-box overlay/dismiss
   checks.
+
+Fixed menu input coverage and title intro sound:
+
+* Numbered list screens now match the generic `0xe00b` widget input paths:
+  Up/Left and Down/Right select previous/next with wrap, Home/End jump to the
+  first/last item, and digit keys select numbered items (including the
+  original two-digit `0`/`1` rule).  Applied to main menu, Options,
+  Difficulty, Mode/Hall select, Erase select and erase-entry lists.
+* SDL key mapping now includes Home/End/PageUp/PageDown, keypad cursor/digit
+  behavior with NumLock state, and forwards all otherwise-unmapped keyboard
+  keys as non-zero key events so original "press any key" waits accept them.
+* Pressing a key to leave the version page now enters via `ui_enter_title`
+  (running the original action-1 wipes) instead of skipping directly to the
+  title screen.
+* Action 1 now submits sound event 13 after drawing the title/splash (in
+  addition to event 12 before the draw), matching `0x12919` in both normal
+  title entry and the attract/demo splash cycle.  Added white-box tests for
+  list inputs and observed title sound events 12/13.

@@ -58,21 +58,40 @@ void sdl_present(void) {
     SDL_RenderPresent(g_ren);
 }
 
-static int map_key(SDL_Keycode sym) {
+static int map_key(SDL_Keycode sym, Uint16 mod) {
     switch (sym) {
     case SDLK_UP: return K_UP;
     case SDLK_DOWN: return K_DOWN;
     case SDLK_LEFT: return K_LEFT;
     case SDLK_RIGHT: return K_RIGHT;
+    case SDLK_HOME: return K_HOME;
+    case SDLK_END: return K_END;
+    case SDLK_PAGEUP: return K_PGUP;
+    case SDLK_PAGEDOWN: return K_PGDN;
     case SDLK_RETURN: case SDLK_KP_ENTER: return K_ENTER;
     case SDLK_ESCAPE: return K_ESC;
     case SDLK_SPACE: return K_SPACE;
     case SDLK_BACKSPACE: return K_BACKSPACE;
+    case SDLK_TAB: return K_TAB;
     case SDLK_F1: return K_F1;
+    /* Numeric keypad: NumLock on sends ASCII digits like the original BIOS;
+       NumLock off sends the original cursor/home/end/page scan codes. */
+    case SDLK_KP_0: return (mod & KMOD_NUM) ? '0' : 0;
+    case SDLK_KP_1: return (mod & KMOD_NUM) ? '1' : K_END;
+    case SDLK_KP_2: return (mod & KMOD_NUM) ? '2' : K_DOWN;
+    case SDLK_KP_3: return (mod & KMOD_NUM) ? '3' : K_PGDN;
+    case SDLK_KP_4: return (mod & KMOD_NUM) ? '4' : K_LEFT;
+    case SDLK_KP_5: return (mod & KMOD_NUM) ? '5' : 0;
+    case SDLK_KP_6: return (mod & KMOD_NUM) ? '6' : K_RIGHT;
+    case SDLK_KP_7: return (mod & KMOD_NUM) ? '7' : K_HOME;
+    case SDLK_KP_8: return (mod & KMOD_NUM) ? '8' : K_UP;
+    case SDLK_KP_9: return (mod & KMOD_NUM) ? '9' : K_PGUP;
     default:
         if (sym >= 32 && sym < 127) return (int)sym;
         if (sym >= SDLK_a && sym <= SDLK_z) return 'a' + (sym - SDLK_a);
-        return 0;
+        /* Original "press any key" waits accept every keyboard key, not just
+           the reconstructed subset above. */
+        return 0x200 | ((int)sym & 0xff);
     }
 }
 
@@ -281,7 +300,7 @@ int main(int argc, char **argv) {
                         continue;
                     }
                 }
-                int key = map_key(ev.key.keysym.sym);
+                int key = map_key(ev.key.keysym.sym, ev.key.keysym.mod);
                 if (key) ui_key(key);
             } else if (ev.type == SDL_TEXTINPUT &&
                        (g_state == ST_NAME_ENTRY ||
