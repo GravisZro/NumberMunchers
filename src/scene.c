@@ -163,19 +163,23 @@ static int execute_thread(SceneScript *s, SceneThread *t) {
             break;
         case 0x07: {
             if (len != 8) return 0;
+            uint16_t rewind = word(s->script, p + 4);
             if (t->loop_position != t->position || t->loop_remaining == 0) {
+                /* 0x6c4e: first encounter (or zero state) loads count and
+                   always rewinds, even when the loaded count is zero. */
                 t->loop_position = t->position;
                 t->loop_remaining = word(s->script, p);
-            } else {
-                t->loop_remaining--;
-            }
-            uint16_t rewind = word(s->script, p + 4);
-            if (t->loop_remaining != 0) {
                 if (rewind > t->position) return 0;
                 t->position -= rewind;
             } else {
-                t->position += len;
-                t->loop_position = (size_t)-1;
+                t->loop_remaining--;
+                if (t->loop_remaining != 0) {
+                    if (rewind > t->position) return 0;
+                    t->position -= rewind;
+                } else {
+                    t->position += len;
+                    t->loop_position = (size_t)-1;
+                }
             }
             break;
         }

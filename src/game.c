@@ -59,6 +59,7 @@ static double g_scene_accum;
 static int g_scene_phase;
 static int g_scene_pending_idx;
 static int g_scene_timer;
+static int g_scene_end_wait;
 static int g_cartoon_order[5] = {0,1,2,3,4};
 static int g_cartoon_order_index;
 
@@ -890,6 +891,7 @@ static void prepare_cartoon_order_101(int completed_level) {
 static void finish_level_cartoon(void) {
     if (!g_scene_active) return;
     g_scene_active = 0;
+    g_scene_end_wait = 0;
     g_scene_phase = SCENE_IDLE;
     scene_free(&g_scene);
     sound_stop_all();
@@ -941,6 +943,7 @@ static int load_scene_script(int scene_idx) {
     sound_stop_all(); /* 0x0f340 */
     if (!load_scene_resources(scene_idx)) return 0;
     g_scene_active = 1;
+    g_scene_end_wait = 0;
     g_scene_phase = SCENE_PLAY;
     sound_event(0xa6);
     return 1;
@@ -951,6 +954,7 @@ static void start_level_cartoon(void) {
     g_scene_pending_idx = scene_idx;
     g_scene_image = 2013 + scene_idx * 2;
     g_scene_active = 1;
+    g_scene_end_wait = 0;
     /* 0x0f1c7..0x0f1d5: configure wipe speed/delay and wipe to cyan resource
        0x17a3 (index 11) before scene loading. */
     g_scene_phase = SCENE_CYAN_WIPE;
@@ -963,6 +967,7 @@ void game_start(int mode) {
     sound_stop_all();
     if (g_scene_active) {
         g_scene_active = 0;
+        g_scene_end_wait = 0;
         g_scene_phase = SCENE_IDLE;
         scene_free(&g_scene);
         sound_set_scene_bank_active(0);
@@ -1071,6 +1076,19 @@ void game_update(int ticks) {
         default:
             break;
         }
+        if (g_scene_end_wait > 0) {
+            /* 0xf26b checks the finished actor-list pointer on the next
+               public PIT job pass before invoking teardown 0xf2f7. */
+            g_scene_end_wait -= ticks;
+            if (g_scene_end_wait > 0) return;
+            g_scene_end_wait = 0;
+            scene_free(&g_scene);
+            g_scene_phase = SCENE_TEARDOWN_HOLD;
+            /* 0xa7e:945(50) exits only when current > start+50 (51
+               transitions). */
+            g_scene_timer = orig_ticks_to_60hz(51);
+            return;
+        }
         /* Original scene VM advances every 3 public PIT ticks (~9.7125 Hz),
            i.e. 6.1776 ticks of the 60 Hz port clock. */
         g_scene_accum += ticks;
@@ -1080,18 +1098,12 @@ void game_update(int ticks) {
             scene_tick(&g_scene);
             /* Original 0x62ab first executes all actor VMs (dispatching
                opcode-0D callbacks immediately), then runs the paint pass. */
-            for (int i = 0; i < g_scene.callback_count; i++) {
-                uint16_t ev = g_scene.callbacks[i];
-                if (ev <= 0xff)
-                    sound_event((int)ev); /* DS:138a adds +3 to active bank */
-            }
+            for (int i = 0; i < g_scene.callback_count; i++)
+                sound_event((int)g_scene.callbacks[i]);
             if (g_scene.valid) scene_apply_paint_events(&g_scene, g_scene_image);
             if (g_scene.finished || !g_scene.valid) {
-                /* 0xf2f7/0x0f3b5: destroy the scene actor/resources before
-                   the 50-tick teardown hold; the retained surface stays. */
-                scene_free(&g_scene);
-                g_scene_phase = SCENE_TEARDOWN_HOLD;
-                g_scene_timer = orig_ticks_to_60hz(50);
+                g_scene_end_wait = orig_ticks_to_60hz(1);
+                if (g_scene_end_wait < 1) g_scene_end_wait = 1;
                 break;
             }
         }
@@ -1217,7 +1229,6 @@ void game_key(int key) {
            menu action 7 replaces the demo. */
         if (attract_exit_pending()) return;
         g_msg_modal = 0;
-        sound_stop_all();
         attract_request_exit();
         return;
     }

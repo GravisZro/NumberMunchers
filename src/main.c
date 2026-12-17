@@ -244,7 +244,21 @@ int main(int argc, char **argv) {
 
     sound_init();
     cfg_set_defaults();
-    cfg_load_file();
+    int cfg_rc = cfg_load_file();
+    if (cfg_rc != 1 && !do_dump && !do_selftest) {
+        if (eq_nocase(cfg_get_path(), "nm.cfg")) {
+            /* 0xbefb: default config failure silently continues and the
+               default CONF resource is written back at startup. */
+            cfg_save_file();
+        } else {
+            static const char *err_open =
+                "\n    MECC configuration error. Could not open the specified file.";
+            static const char *err_format =
+                "\n    The specified file is not in MECC configuration format.";
+            printf("%s\n", cfg_rc == CFG_LOAD_OPEN ? err_open : err_format);
+            return 0;
+        }
+    }
     game_init_rng();
     ui_init();
     if (do_dump) { run_dump(); return 0; }
@@ -326,6 +340,7 @@ int main(int argc, char **argv) {
                             sound_event(0x90);
                         /* Falls through 0xd26a: action 1/2/3 keys exit. */
                         if (g_state == ST_TITLE) ui_key(K_SPACE);
+                        else if (g_state == ST_HALL) ui_alt_exit_to_menu();
                         else if (game_attract_active()) game_key(0);
                         continue;
                     }
@@ -337,17 +352,20 @@ int main(int argc, char **argv) {
                             game_attract_active() && game_attract_wants_score())
                             sound_event(0x90);
                         if (g_state == ST_TITLE) ui_key(K_SPACE);
+                        else if (g_state == ST_HALL) ui_alt_exit_to_menu();
                         else if (game_attract_active()) game_key(0);
                         continue;
                     }
                 }
                 int key = map_key(ev.key.keysym.sym, ev.key.keysym.mod);
                 if (key == '+' || key == '=') {
-                    ui_joy_repeat_adjust(1);
+                    /* 0xd1ba: '+'/'=' decrements repeat delay. */
+                    ui_joy_repeat_adjust(-1);
                     continue;
                 }
                 if (key == '-' || key == '_') {
-                    ui_joy_repeat_adjust(-1);
+                    /* 0xd19a: '-'/'_' increments repeat delay. */
+                    ui_joy_repeat_adjust(1);
                     continue;
                 }
                 if (key) ui_key(key);

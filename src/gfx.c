@@ -860,8 +860,9 @@ void gfx_draw_pcx(int pcx_id, int dx, int dy) {
 void gfx_draw_pcx_full(int pcx_id) {
     const NmPcx *p = nm_get_pcx(pcx_id);
     if (!p) return;
+    /* 0x12e80 loads the palette and blits the PCX rect; it does not clear
+       framebuffer pixels outside the image rectangle. */
     gfx_set_palette(p->palette);
-    gfx_clear(0);
     gfx_blit_pcx_region(p, 0, 0, 0, 0, p->w, p->h);
 }
 
@@ -900,6 +901,9 @@ int gfx_text_width(const char *s, int font) {
     if (font == 5) {
         for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
             if (*p == '\n' || *p == '\r') continue;
+            /* 0x1f3da/0x1f419 skip characters outside the font's declared
+               range (MECC5 covers 0x20..0x7A). */
+            if (*p < 0x20 || *p > 0x7a) continue;
             w += nm_font5_width[*p];
         }
         return w;
@@ -910,6 +914,7 @@ int gfx_text_width(const char *s, int font) {
 
 void gfx_draw_char(int x, int y, unsigned char c, uint8_t color, int font) {
     if (font == 5) {
+        if (c < 0x20 || c > 0x7a) return;
         int idx = c;
         int w = nm_font5_width[idx];
         for (int r = 0; r < 8; r++) {
@@ -934,7 +939,8 @@ void gfx_draw_text(int x, int y, const char *s, uint8_t color, int font) {
         if (*p != '\r') {
             gfx_draw_char(cx, y, *p, color, font);
             if (font == 5) {
-                cx += nm_font5_width[*p];
+                if (*p >= 0x20 && *p <= 0x7a)
+                    cx += nm_font5_width[*p];
             } else {
                 cx += 8;
             }

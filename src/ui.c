@@ -71,6 +71,7 @@ static int g_title_sound13_pending;
 static int g_version_key_pending;
 int g_attract_splash_sound13_pending;
 static double g_title_exit_timer;
+static double g_hall_exit_timer;
 /* Set Content working copy/dialog state (0x1489c / 0x141e4 / 0x15228). */
 static uint8_t g_content_backup[CFG_SIZE];
 static int g_content_dialog;      /* 0=table, 1=range, 2=maxmult, 3=other ops, 4=help */
@@ -87,6 +88,8 @@ static int g_hof_highlight = -1;
 static int g_hof_highlight_mode = -1;
 static int g_hall_wait_space = 0;
 static int g_cfg_save_error = 0;
+static int g_cfg_save_error_bg_valid = 0;
+static uint8_t g_cfg_save_error_bg[SCREEN_W * SCREEN_H];
 /* Options -> Erase Hall of Fame per-mode entry editor (0x0a20:0x0f1). */
 static int g_erase_mode = 0;
 static HofEntry g_erase_entries[HOF_MAX];
@@ -121,6 +124,8 @@ static const char *option_items[6] = {
     " Set Difficulty Level ", " Set Content ", " Erase Hall of Fame ",
     " Set Password ", " Turn Joystick ON  ", " Calibrate Joystick "
 };
+
+static int ui_list_nav_key(int key, int count, int *sel);
 
 static void cfg_get_string(int off, char *out, int max) {
     int n = 0;
@@ -158,7 +163,13 @@ static void clear_screen_black(void) {
 }
 
 static void ui_save_cfg(void) {
-    if (!cfg_save_file()) g_cfg_save_error = 1;
+    if (!cfg_save_file()) {
+        /* 0x7a91 is synchronous: save the currently displayed screen before
+           any caller transition and present the error box over it. */
+        memcpy(g_cfg_save_error_bg, g_fb, sizeof(g_cfg_save_error_bg));
+        g_cfg_save_error_bg_valid = 1;
+        g_cfg_save_error = 1;
+    }
 }
 
 static void draw_outer_border(void) {
@@ -309,9 +320,6 @@ static void build_mode_list(void) {
     for (int i = 0; i < 6; i++) {
         if (cfg_get_byte(0x28 + i)) g_mode_list[g_mode_count++] = i;
     }
-    if (g_mode_count == 0) {
-        for (int i = 0; i < 6; i++) g_mode_list[g_mode_count++] = i;
-    }
 }
 
 void ui_init(void) {
@@ -364,6 +372,16 @@ void ui_enter_menu(void) {
     g_state = ST_MENU;
     g_menu_sel = 1;
     g_attract_idle = 0.0;
+    g_hall_exit_timer = 0.0;
+}
+
+/* Alt+M/P from Hall: original 0xd26a..0xd28b stops sound, waits 15 public
+   ticks, clears events and enters main menu action 7. */
+void ui_alt_exit_to_menu(void) {
+    if (g_state == ST_HALL) {
+        sound_stop_all();
+        g_hall_exit_timer = 16.0 / ORIGINAL_TICKS_PER_SECOND;
+    }
 }
 
 /* Returning to the main menu from one of its own sub-screens (Hall, Info,
@@ -420,6 +438,15 @@ void ui_update(double dt) {
         }
         return;
     }
+    if (g_state == ST_HALL && g_hall_exit_timer > 0.0) {
+        if (dt > 0.0) g_hall_exit_timer -= dt;
+        if (g_hall_exit_timer <= 0.0) {
+            g_hall_exit_timer = 0.0;
+            events_reset();
+            ui_enter_menu();
+        }
+        return;
+    }
     if (g_state == ST_VERSION) {
         if (g_version_anim_step < VERSION_ANIM_STEPS - 1) {
             if (dt > 0.0) g_version_anim_accum += dt;
@@ -460,6 +487,14 @@ void ui_update(double dt) {
 
 void ui_enter_mode_select(int initial_mode) {
     build_mode_list();
+    if (g_mode_count <= 0) { ui_enter_menu(); return; }
+    if (g_mode_count == 1) {
+        int mode = g_mode_list[0];
+        g_last_selected_mode = mode;
+        g_state = ST_GAME;
+        game_start(mode);
+        return;
+    }
     int sel = 0;
     for (int i = 0; i < g_mode_count; i++)
         if (g_mode_list[i] == initial_mode) { sel = i; break; }
@@ -469,7 +504,18 @@ void ui_enter_mode_select(int initial_mode) {
 
 void ui_enter_hof_select(void) {
     build_mode_list();
-    g_hof_sel = 0;
+    if (g_mode_count <= 0) { ui_enter_menu(); return; }
+    if (g_mode_count == 1) {
+        int mode = g_mode_list[0];
+        g_last_selected_mode = mode;
+        g_hof_sel = mode;
+        ui_enter_hall(mode, 7);
+        return;
+    }
+    int sel = 0;
+    for (int i = 0; i < g_mode_count; i++)
+        if (g_mode_list[i] == g_last_selected_mode) { sel = i; break; }
+    g_hof_sel = sel;
     g_state = ST_HOF_SELECT;
 }
 
@@ -478,6 +524,7 @@ void ui_enter_hall(int mode, int wait_space) {
        0x12478 directly with wait_space flag 7; only demo screen action 3
        (0x12927) runs the cyan/black wipes (implemented by attract.c). */
     g_hof_sel = mode;
+    g_hall_exit_timer = 0.0;
     g_hall_wait_space = wait_space;
     /* 0x12478 recomputes DS:154a from the current score/name each display. */
     {
@@ -590,13 +637,80 @@ void ui_enter_option_password_prompt(void) {
     g_state = ST_OPT_PASSWORD_PROMPT;
 }
 
+/* 0x13244: three-sample port probe.  Axis 0 must be nonzero for all three
+   samples; on success provisional thresholds are sum +/- sum/4. */
+static int cal_probe_13244(void) {
+    if (!nm_joy_present()) return 0;
+    int sum0 = 0, sum1 = 0;
+    for (int i = 0; i < 3; i++) {
+        int ax = 0, ay = 0;
+        nm_joy_axes(&ax, &ay);
+        if (ax == 0) return 0;
+        sum0 += ax;
+        sum1 += ay;
+    }
+    int q1 = sum1 / 4;
+    g_cal_y_low = sum1 - q1;
+    g_cal_y_high = sum1 + q1;
+    int q0 = sum0 / 4;
+    g_cal_x_high = sum0 + q0;
+    g_cal_x_low = sum0 - q0;
+    return 1;
+}
+
+static void cal_capture_step(void) {
+    int ax = 0, ay = 0;
+    nm_joy_axes(&ax, &ay);
+    switch (g_cal_step) {
+    case 0: /* center */
+        g_cal_center_x = ax;
+        g_cal_center_y = ay;
+        break;
+    case 1: { /* left */
+        int dx = g_cal_center_x - ax;
+        dx >>= 1;
+        g_cal_x_low = g_cal_center_x - dx;
+        break;
+    }
+    case 2: { /* right */
+        int dx = ax - g_cal_center_x;
+        dx >>= 1;
+        g_cal_x_high = g_cal_center_x + dx;
+        break;
+    }
+    case 3: { /* up */
+        int dy = g_cal_center_y - ay;
+        dy >>= 1;
+        g_cal_y_low = g_cal_center_y - dy;
+        break;
+    }
+    case 4: { /* down */
+        int dy = ay - g_cal_center_y;
+        dy >>= 1;
+        g_cal_y_high = g_cal_center_y + dy;
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+static void cal_commit_runtime(void) {
+    cfg_set_word(0x86, g_cal_y_low);
+    cfg_set_word(0x88, g_cal_y_high);
+    cfg_set_word(0x8a, g_cal_x_high);
+    cfg_set_word(0x8c, g_cal_x_low);
+    int flags = cfg_get_byte(0x52);
+    flags |= 0x02; /* runtime calibrated bit (0x5aaa |= 2) */
+    cfg_set_byte(0x52, flags);
+    game_set_input_ready(1); /* 0x1319b */
+}
+
 void ui_enter_option_calibrate(void) {
-    /* 0x1305d: if the port sample (0x13244) already sees a centered/attached
-       stick, start at step 0 ("Center your joystick."); otherwise show the
-       separate attach prompt (-1) until a key is pressed with a stick. */
-    g_cal_step = nm_joy_present() ? 0 : -1;
-    g_cal_center_x = g_cal_center_y = 512;
-    g_cal_x_low = g_cal_x_high = g_cal_y_low = g_cal_y_high = 0;
+    /* 0x1305d: run the 0x13244 three-sample probe first; failure shows the
+       attach prompt (-1) until a retry succeeds. */
+    g_cal_center_x = g_cal_center_y = 0;
+    g_cal_step = cal_probe_13244() ? 0 : -1;
     g_state = ST_OPT_CALIBRATE;
 }
 
@@ -1397,12 +1511,24 @@ void game_finish_to_ui(void) {
         g_name_then_hall = 1;
         ui_enter_name_entry();
     } else {
+        /* 0x0c744..0x0c754: non-qualifying path clears displayed name and
+           score before opening the Hall so no stale entry gets highlighted. */
+        g_name_input[0] = 0;
+        g_name_len = 0;
+        g_game.score = 0;
         g_hall_return = ST_PLAY_AGAIN;
         ui_enter_hall(g_game.selected_mode, 1);
     }
 }
 
 void ui_draw(void) {
+    if (g_cfg_save_error) {
+        if (g_cfg_save_error_bg_valid)
+            memcpy(g_fb, g_cfg_save_error_bg, sizeof(g_fb));
+        draw_save_error_dialog();
+        g_last_draw_state = g_state;
+        return;
+    }
     if (g_ui_wipe_mode && g_state != ST_TITLE && g_state != ST_HALL) {
         g_ui_wipe_mode = 0;
         gfx_transition_cancel();
@@ -1413,7 +1539,6 @@ void ui_draw(void) {
            starts from its saved previous-screen snapshot. */
         gfx_transition_apply();
         g_last_draw_state = g_state;
-        if (g_cfg_save_error) draw_save_error_dialog();
         return;
     }
     switch (g_state) {
@@ -1442,7 +1567,6 @@ void ui_draw(void) {
         g_title_sound13_pending = 0;
         sound_event(13);
     }
-    if (g_cfg_save_error) draw_save_error_dialog();
     g_last_draw_state = g_state;
 }
 
@@ -1457,7 +1581,7 @@ static void apply_difficulty_preset(int d) {
             cfg_set_word(0x34 + r * 2, cr->low);
             cfg_set_word(0x3e + r * 2, cr->high);
         }
-        if (r < 5) cfg_set_byte(0x2e + r, cr->seq);
+        if (r < 5) cfg_set_byte(0x2e + r, cr->seq == 1 ? 1 : 0);
         if (r == 0) cfg_set_word(0x48, cr->other);
         else if (r == 3 || r == 4) {
             int base = (r == 3) ? 0x4a : 0x4e;
@@ -1620,8 +1744,7 @@ static void update_content_from_keys(int key) {
             g_content_dialog = 0;
             return;
         }
-        if (key == K_UP) { g_content_ops_row = (g_content_ops_row + 3) & 3; return; }
-        if (key == K_DOWN) { g_content_ops_row = (g_content_ops_row + 1) & 3; return; }
+        if (ui_list_nav_key(key, 4, &g_content_ops_row)) return;
         if (key == K_SPACE || key == K_ENTER) {
             int mask = 0;
             for (int k = 0; k < 4; k++)
@@ -1668,6 +1791,7 @@ static void update_content_from_keys(int key) {
             g_content_error = 3;
             return;
         }
+        if (enabled == 1) cfg_set_byte(0x28 + 5, 0); /* 0x14c52..0x14c68 */
         ui_save_cfg();
         ui_enter_options_keep();
         return;
@@ -1700,7 +1824,7 @@ static void update_content_from_keys(int key) {
             content_open_range();
         } else if (c == 2 && r < 5 && r != 2) {
             int v = cfg_get_byte(0x2e + r);
-            cfg_set_byte(0x2e + r, (v == 1) ? 2 : 1);
+            cfg_set_byte(0x2e + r, v ? 0 : 1);
         } else if (c == 3) {
             if (r == 0) content_open_maxmult();
             else if (r == 3 || r == 4) content_open_ops();
@@ -1743,6 +1867,7 @@ static int ui_list_nav_key(int key, int count, int *sel)
 void ui_key(int key) {
     if (g_cfg_save_error) {
         g_cfg_save_error = 0;
+        g_cfg_save_error_bg_valid = 0;
         return;
     }
     switch (g_state) {
@@ -1772,7 +1897,7 @@ void ui_key(int key) {
                 break;
             }
         }
-        if (key == K_ENTER || key == K_SPACE) {
+        if (key == K_ENTER) {
             switch (g_menu_sel) {
             case 1:
                 g_prompt_return = 1; /* No selected initially? original starts? */
@@ -1795,7 +1920,11 @@ void ui_key(int key) {
                 break;
             }
         } else if (key == K_ESC) {
-            g_running = 0;
+            /* 0xe7e3 returns 0; action-7 handler 0x1299c starts attract/demo
+               action 2 rather than quitting. */
+            g_attract_idle = 0.0;
+            g_state = ST_GAME;
+            game_start_demo();
         }
         break;
     case ST_MENU_PLAY_PROMPT:
@@ -1817,13 +1946,14 @@ void ui_key(int key) {
                 g_info_cancel = 1; /* mark came from prompt */
                 ui_enter_info(6, 5, ST_MENU_PLAY_PROMPT);
             } else {
-                ui_enter_mode_select(g_last_selected_mode);
+                /* No returns 0 -> action 7 main menu (0x129e1..0x129ee). */
+                ui_enter_menu();
             }
         }
         break;
     case ST_MODE_SELECT:
         if (ui_list_nav_key(key, g_mode_count, &g_mode_sel)) break;
-        if (key == K_ENTER || key == K_SPACE) {
+        if (key == K_ENTER) {
             if (g_mode_sel >= 0 && g_mode_sel < g_mode_count) {
                 int mode = g_mode_list[g_mode_sel];
                 g_last_selected_mode = mode;
@@ -1837,8 +1967,9 @@ void ui_key(int key) {
         break;
     case ST_HOF_SELECT:
         if (ui_list_nav_key(key, g_mode_count, &g_hof_sel)) break;
-        if (key == K_ENTER || key == K_SPACE) {
+        if (key == K_ENTER) {
             int mode = g_mode_list[g_hof_sel];
+            g_last_selected_mode = mode;
             g_hall_return = ST_MENU;
             g_hof_highlight = -1;
             g_hof_highlight_mode = -1;
@@ -1913,7 +2044,7 @@ void ui_key(int key) {
                 break;
             }
         }
-        if (key == K_ENTER || key == K_SPACE) {
+        if (key == K_ENTER) {
             switch (g_opt_sel) {
             case 1: ui_enter_option_difficulty(); break;
             case 2: ui_enter_option_content(); break;
@@ -1934,7 +2065,7 @@ void ui_key(int key) {
         break;
     case ST_OPT_DIFFICULTY:
         if (ui_list_nav_key(key, 11, &g_opt_sub_sel)) break;
-        if (key == K_ENTER || key == K_SPACE) {
+        if (key == K_ENTER) {
             apply_difficulty_preset(g_opt_sub_sel);
             ui_save_cfg();
             ui_enter_options_keep();
@@ -1982,7 +2113,7 @@ void ui_key(int key) {
     case ST_OPT_ERASE_MODE:
         if (g_erase_entry_count == 0) {
             /* 0xa2f1 empty-list wait uses DS:864: ESC/Enter/Space only. */
-            if (key == K_ESC || key == K_ENTER || key == K_SPACE)
+            if (key == K_ESC || key == K_ENTER)
                 ui_enter_option_erase_keep();
         } else if (ui_list_nav_key(key, g_erase_entry_count,
                                    &g_erase_entry_sel)) {
@@ -2081,46 +2212,26 @@ void ui_key(int key) {
     case ST_OPT_CALIBRATE: {
         /* 0xa7e:0x78a waits on ESC/Enter/Space only (DS:0x864). */
         if (key == K_ESC) {
-            ui_enter_options_keep();
-        } else if (key == K_SPACE || key == K_ENTER) {
-            int ax = 0, ay = 0;
-            nm_joy_axes(&ax, &ay);
             if (g_cal_step < 0) {
-                if (nm_joy_present()) g_cal_step = 0;
-            } else if (g_cal_step == 0) { /* center */
-                g_cal_center_x = ax;
-                g_cal_center_y = ay;
-                g_cal_step = 1;
-            } else if (g_cal_step == 1) { /* left */
-                int dx = g_cal_center_x - ax;
-                dx >>= 1;
-                g_cal_x_low = g_cal_center_x - dx;
-                g_cal_step = 2;
-            } else if (g_cal_step == 2) { /* right */
-                int dx = ax - g_cal_center_x;
-                dx >>= 1;
-                g_cal_x_high = g_cal_center_x + dx;
-                g_cal_step = 3;
-            } else if (g_cal_step == 3) { /* up */
-                int dy = g_cal_center_y - ay;
-                dy >>= 1;
-                g_cal_y_low = g_cal_center_y - dy;
-                g_cal_step = 4;
-            } else if (g_cal_step == 4) { /* down */
-                int dy = ay - g_cal_center_y;
-                dy >>= 1;
-                g_cal_y_high = g_cal_center_y + dy;
-                g_cal_step = 5;
+                ui_enter_options_keep();
+            } else {
+                /* 0x130d1..0x131b1: the current step action executes before
+                   the key==ESC check; only the final config save is skipped. */
+                int step = g_cal_step;
+                if (step < 5) cal_capture_step();
+                else cal_commit_runtime();
+                g_cal_step = step + 1;
+                ui_enter_options_keep();
+            }
+        } else if (key == K_SPACE || key == K_ENTER) {
+            if (g_cal_step < 0) {
+                if (cal_probe_13244()) g_cal_step = 0;
+            } else if (g_cal_step < 5) {
+                cal_capture_step();
+                g_cal_step++;
             } else {
                 /* 0x13196/0x131ba: ready flag + save calibrated thresholds. */
-                cfg_set_word(0x86, g_cal_y_low);
-                cfg_set_word(0x88, g_cal_y_high);
-                cfg_set_word(0x8a, g_cal_x_high);
-                cfg_set_word(0x8c, g_cal_x_low);
-                int flags = cfg_get_byte(0x52);
-                flags |= 0x02; /* runtime calibrated bit (0x5aaa |= 2) */
-                cfg_set_byte(0x52, flags);
-                game_set_input_ready(1); /* 0x1319b */
+                cal_commit_runtime();
                 ui_save_cfg();
                 ui_enter_options_keep();
             }
@@ -2178,12 +2289,20 @@ static int joy_build_bits(void)
 }
 
 void ui_joy_repeat_adjust(int delta) {
-    /* Original key dispatcher +/-/=/_: only while joystick flags are set,
-       delay is clamped to 1..10 (DS:17fc); 0xd307 beeps feedback. */
-    if (!(cfg_get_byte(0x52) & 0x01)) return;
-    g_joy_repeat_delay += delta;
-    if (g_joy_repeat_delay < 1) g_joy_repeat_delay = 1;
-    if (g_joy_repeat_delay > 10) g_joy_repeat_delay = 10;
+    /* Original key dispatcher +/-/=/_: gated by any 5aaa/0x52 flags, one
+       step per key press clamped to 1..10 (DS:17fc); 0xd307 beeps. */
+    if (cfg_get_byte(0x52) == 0) return;
+    if (delta > 0) {
+        if (g_joy_repeat_delay < 10) {
+            g_joy_repeat_delay++;
+            sound_joy_beep(g_joy_repeat_delay);
+        }
+    } else if (delta < 0) {
+        if (g_joy_repeat_delay > 1) {
+            g_joy_repeat_delay--;
+            sound_joy_beep(g_joy_repeat_delay);
+        }
+    }
 }
 
 int ui_poll_joystick(void) {
@@ -2193,8 +2312,7 @@ int ui_poll_joystick(void) {
     /* 0x133b0: requires 5aaa/0x52 enabled bit 0 and calibrated bit 1.
        Config loads with nonzero thresholds set runtime bit 1 (0xc0bf..). */
     int jflags = cfg_get_byte(0x52);
-    if (!(jflags & 0x01)) return 0;
-    if (!(jflags & 0x02) && cfg_get_word(0x86) == 0) return 0;
+    if ((jflags & 0x03) != 0x03) return 0;
 
     /* Button 0 edge path (0x133cc..0x13427).  Armed flag starts 1. */
     if (nm_joy_button(0)) {
@@ -2226,6 +2344,7 @@ int ui_poll_joystick(void) {
 
     /* Direction repeat state machine (0x13483..0x1356e).  Original only
        runs it when 5aaa bits2/3 are clear and 0x17fe is set. */
+    if (jflags & 0x0c) return 0;
     if (!game_input_ready()) return 0;
     uint32_t now = g_ui_orig_ticks;
     uint32_t delay = (uint32_t)g_joy_repeat_delay;
@@ -2308,10 +2427,8 @@ void ui_mouse_click(int x, int y) {
         break;
     }
     case ST_HALL:
-        ui_key(K_SPACE);
-        break;
     case ST_INFO:
-        ui_key(K_SPACE);
+        /* Original wait-key loops accept keyboard Esc/Enter/Space only. */
         break;
     case ST_OPTIONS:
         for (int i = 0; i < 6; i++) {
@@ -2356,7 +2473,10 @@ void ui_mouse_click(int x, int y) {
         }
         break;
     case ST_OPT_ERASE_MODE:
-        if (g_erase_entry_count > 0) {
+        if (g_erase_entry_count == 0) {
+            /* DS:0x801 empty-list wait includes mouse code 0xFD. */
+            ui_key(K_ENTER);
+        } else {
             for (int i = 0; i < g_erase_entry_count; i++) {
                 int yy = ERASE_ENTRY_Y0 + i * ERASE_ENTRY_STEP;
                 if (y >= yy - 2 && y <= yy + 9 && x >= 46 && x <= 300) {
@@ -2407,7 +2527,6 @@ void ui_mouse_click(int x, int y) {
         }
         break;
     case ST_OPT_CALIBRATE:
-        ui_key(K_SPACE);
         break;
     default:
         break;

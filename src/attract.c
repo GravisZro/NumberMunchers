@@ -121,8 +121,11 @@ int game_attract_wipe_frame(void) { return g_attract_wipe_frame; }
 int game_attract_timer(void) { return g_attract_timer; }
 void game_attract_stop(void) { g_attract_active = 0; g_attract_exit_timer = 0; }
 void attract_request_exit(void) {
-    if (g_attract_active && g_attract_exit_timer == 0)
+    if (g_attract_active && g_attract_exit_timer == 0) {
+        /* 0xd27c: stop all sound before the 15-tick wait. */
+        sound_stop_all();
         g_attract_exit_timer = orig_ticks_to_60hz(16);
+    }
 }
 int attract_exit_pending(void) { return g_attract_exit_timer > 0; }
 void attract_board_complete(void) {

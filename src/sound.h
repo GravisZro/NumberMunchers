@@ -32,6 +32,8 @@ void sound_toggle_speaker(void);
 int  sound_get_adli_bank(void);
 int  sound_get_scene_bank_active(void);
 int  sound_base_loaded(void);
+/* 0xd307 joystick repeat-delay PC-speaker feedback beep. */
+void sound_joy_beep(int delay);
 /* Optional test instrumentation: reports each accepted stream submission
    (stream id, effect delay in ms, 0=stop/1=effect/2=score). */
 void sound_set_event_observer(void (*obs)(int stream, int delay_ms, int kind));

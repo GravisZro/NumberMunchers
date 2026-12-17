@@ -182,6 +182,7 @@ typedef struct {
     int semitone_adjust;
     int fnum_adjust;
     int attenuation;
+    uint8_t rhythm_bd;
     uint8_t rate_accumulator;
     int follows_global_rate;
     int key_on;
@@ -227,6 +228,9 @@ static void dec_write(Decoder *d, uint8_t reg, uint8_t value) {
 }
 
 static void dec_speaker(Decoder *d, uint16_t freq) {
+    /* 0x26941: requested frequencies <= 0x12 leave the PIT/speaker state
+       unchanged; frequency 0 is the separate speaker-disable operation. */
+    if (freq != 0 && freq <= 0x12) return;
     if (!ensure_speaker(d, 1)) return;
     d->speaker[d->speaker_count].ms = tick_ms(d->ticks);
     d->speaker[d->speaker_count].ticks = d->ticks;
@@ -235,11 +239,20 @@ static void dec_speaker(Decoder *d, uint16_t freq) {
 }
 
 static void dec_key_off(Decoder *d) {
-    if (!d->key_on) return;
+    if (d->channel == 9) return;
+    /* 0x1497 calls the speaker-off helper unconditionally on every key-off
+       path, then clears the key-on bit in the channel B0 register. */
+    dec_speaker(d, 0);
     d->key_on = 0;
-    if (d->channel == 0) dec_speaker(d, 0);
     d->b_value &= 0xdf;
     dec_write(d, (uint8_t)(0xb0 + d->channel), d->b_value);
+}
+
+static uint8_t patch_level_with_attenuation(uint8_t raw, int attenuation) {
+    int v = (raw & 0x3f) + attenuation;
+    if (v > 0x3f) v = 0x3f;
+    if (v < 0) v = 0;
+    return (uint8_t)((raw & 0xc0) | v);
 }
 
 static int dec_apply_patch(Decoder *d, uint8_t key) {
@@ -251,8 +264,12 @@ static int dec_apply_patch(Decoder *d, uint8_t key) {
     dec_write(d, (uint8_t)(0xc0 + d->channel), p[2]);
     dec_write(d, (uint8_t)(0xe0 + o), p[3]);
     dec_write(d, (uint8_t)(0xe3 + o), p[4]);
-    dec_write(d, (uint8_t)(0x40 + o), p[5]);
-    dec_write(d, (uint8_t)(0x43 + o), p[6]);
+    /* 0x15e8 / 0x15b0: the 0xAB attenuation byte at channel+0x30 is added
+       to both operator level fields before the 0x40/0x43 writes. */
+    dec_write(d, (uint8_t)(0x40 + o),
+              patch_level_with_attenuation(p[5], d->attenuation));
+    dec_write(d, (uint8_t)(0x43 + o),
+              patch_level_with_attenuation(p[6], d->attenuation));
     dec_write(d, (uint8_t)(0x60 + o), p[7]);
     dec_write(d, (uint8_t)(0x63 + o), p[8]);
     dec_write(d, (uint8_t)(0x80 + o), p[9]);
@@ -362,6 +379,14 @@ static int dec_execute(Decoder *d) {
     case 0xab:
         d->attenuation = arg;
         return 1;
+    case 0xae:
+        d->rhythm_bd = (uint8_t)((d->rhythm_bd & 0x7f) | ((arg & 1) << 7));
+        dec_write(d, 0xbd, d->rhythm_bd);
+        return 1;
+    case 0xaf:
+        d->rhythm_bd = (uint8_t)((d->rhythm_bd & 0xbf) | ((arg & 1) << 6));
+        dec_write(d, 0xbd, d->rhythm_bd);
+        return 1;
     case 0xb3:
         if (arg < 9) {
             uint8_t o = operator_offsets[arg];
@@ -373,7 +398,9 @@ static int dec_execute(Decoder *d) {
         if (arg == 0) dec_speaker(d, 0);
         return 1;
     case 0xc3:
-        /* Driver-global rhythm cleanup; operand reprocessed as opcode. */
+        /* 0x1169: rhythm cleanup writes BD = ([3bc] & 0xC0), clears the
+           rhythm-mode flag [3b5], then re-decodes the operand as opcode. */
+        dec_write(d, 0xbd, (uint8_t)(d->rhythm_bd & 0xc0));
         --d->pos;
         return 1;
     case 0xc8:
@@ -386,12 +413,16 @@ static int dec_execute(Decoder *d) {
 
 static int dec_run(Decoder *d, uint64_t max_ticks, int accept_trunc) {
     if (d->channel < 9) {
+        /* Complete original 0x16d5 launch sequence (6 writes). */
+        static const uint8_t order[6] = {0x60, 0x63, 0x80, 0x83, 0xb0, 0xb0};
+        static const uint8_t vals[6] = {0xff, 0xff, 0xff, 0xff, 0x00, 0x20};
         uint8_t o = d->operator_offset;
-        dec_write(d, (uint8_t)(0x60 + o), 0xff);
-        dec_write(d, (uint8_t)(0x63 + o), 0xff);
-        dec_write(d, (uint8_t)(0x80 + o), 0xff);
-        dec_write(d, (uint8_t)(0x83 + o), 0xff);
-        dec_write(d, (uint8_t)(0xb0 + d->channel), 0x00);
+        for (int i = 0; i < 6; i++) {
+            uint8_t reg = order[i] == 0xb0
+                        ? (uint8_t)(0xb0 + d->channel)
+                        : (uint8_t)(order[i] + o);
+            dec_write(d, reg, vals[i]);
+        }
     }
     int commands = 0;
     while (!d->ended && d->ticks <= max_ticks && commands < 200000) {
@@ -522,10 +553,10 @@ static void decode_number_score_loop(const uint8_t *res, size_t size, MeccSound 
         ts.duration_ticks = d.ticks;
         ts.writes = d.writes; ts.write_count = d.write_count;
         ts.speaker = d.speaker; ts.speaker_count = d.speaker_count;
-        /* remove five generic launch preamble writes */
-        if (ts.write_count >= 5) {
-            memmove(ts.writes, ts.writes + 5, (size_t)(ts.write_count - 5) * sizeof(OplWrite));
-            ts.write_count -= 5;
+        /* remove six generic launch preamble writes */
+        if (ts.write_count >= 6) {
+            memmove(ts.writes, ts.writes + 6, (size_t)(ts.write_count - 6) * sizeof(OplWrite));
+            ts.write_count -= 6;
         } else { sound_free(&ts); ok = 0; break; }
         tracks[ntr].ch = ch;
         tracks[ntr].snd = ts;
@@ -638,10 +669,10 @@ static void decode_adli_conductor(const uint8_t *res, size_t size,
         uint32_t dur = tick_ms(d.ticks);
         if (d.ticks > max_ticks) max_ticks = d.ticks;
         if (dur > max_ms) max_ms = dur;
-        /* Remove the five-channel reset preamble; launch writes above carry
+        /* Remove the six-write launch preamble; launch writes above carry
            the complete original 0x16D5 sequence including both B0 writes. */
-        int start = d.write_count >= 5 ? 5 : 0;
-        if (d.write_count < 5) { ok = 0; free(d.writes); free(d.speaker); break; }
+        int start = d.write_count >= 6 ? 6 : 0;
+        if (d.write_count < 6) { ok = 0; free(d.writes); free(d.speaker); break; }
         for (int k = start; k < d.write_count; k++) {
             OplWrite *pw = (OplWrite *)realloc(out->writes,
                 (size_t)(out->write_count + 1) * sizeof(OplWrite));
@@ -735,6 +766,9 @@ static uint64_t g_spk_start = 0;
 static uint64_t g_spk_end = 0;
 static uint16_t g_spk_freq = 0;
 static double g_spk_phase = 0.0;
+static int g_beep_freq = 0;
+static uint64_t g_beep_end = 0;
+static double g_beep_phase = 0.0;
 
 static void chip_write(uint8_t reg, uint8_t value) {
     g_regs[reg] = value;
@@ -886,7 +920,7 @@ static int16_t speaker_next_sample(void) {
         g_spk_phase = 0.0;
         g_spk_wi++;
     }
-    if (pos >= g_spk_end || g_spk_freq <= 18) return 0;
+    if (pos >= g_spk_end || g_spk_freq == 0) return 0;
     /* Original helper at 0x26941 divides 0x1234DD by requested frequency. */
     uint32_t divisor = 0x1234ddu / g_spk_freq;
     if (divisor == 0) return 0;
@@ -897,14 +931,44 @@ static int16_t speaker_next_sample(void) {
     return sample;
 }
 
+void sound_joy_beep(int delay) {
+    int freq = 1000 - 50 * delay;
+    if (freq <= 0) return;
+    uint64_t end = ms_to_samples(50);
+    if (g_dev) SDL_LockAudioDevice(g_dev);
+    g_beep_freq = freq;
+    g_beep_end = g_generated + end;
+    g_beep_phase = 0.0;
+    if (g_dev) SDL_UnlockAudioDevice(g_dev);
+}
+
 static int16_t produce_native_sample(void) {
     apply_score_writes_locked();
     apply_effect_writes_locked();
     int16_t chip_sample = 0;
     if (g_chip) nm_opl_generate(g_chip, &chip_sample, 1);
     int16_t spk_sample = g_speaker_effects ? speaker_next_sample() : 0;
+    int16_t out = g_speaker_effects ? spk_sample : chip_sample;
+    if (g_beep_freq != 0) {
+        if (g_generated < g_beep_end) {
+            /* 0x26941/0xd307: tone is 1000 - 50*delay Hz for 50 ms. */
+            uint32_t divisor = 0x1234ddu / (uint32_t)g_beep_freq;
+            if (divisor) {
+                double actual = (double)0x1234ddu / (double)divisor;
+                int beep = g_beep_phase < 0.5 ? 9000 : -9000;
+                g_beep_phase += actual / (double)g_rate;
+                g_beep_phase -= floor(g_beep_phase);
+                int v = (int)out + beep;
+                if (v > 32767) v = 32767;
+                if (v < -32768) v = -32768;
+                out = (int16_t)v;
+            }
+        } else {
+            g_beep_freq = 0;
+        }
+    }
     g_generated++;
-    return g_speaker_effects ? spk_sample : chip_sample;
+    return out;
 }
 
 static void audio_callback(void *userdata, Uint8 *stream, int len) {
@@ -1119,10 +1183,10 @@ void sound_event(int id) {
             install_score_locked(&snd, 0);
             SDL_UnlockAudioDevice(g_dev);
             sound_free(&snd);
-        } else if (stream == 0 || stream < 16) {
+        } else {
             /* The original wrapper forwards every music-class event's low
                7 bits to the resident sequencer; stream 0 retires channels
-               and streams 1..15 play the corresponding GSND stream. */
+               and other unassigned streams decode from the base bank. */
             play_effect_stream(stream, 0, 1);
         }
         return;
@@ -1167,7 +1231,33 @@ int sound_selftest(void) {
         if (i >= 1 && i <= 15 && s.write_count == 0) {
             fprintf(stderr, "sound: GSND %d has no writes\n", i); sound_free(&s); return 0;
         }
+        if (i == 0) {
+            /* 0xC3 cleanup terminates GSND 0 with BD=0 write. */
+            if (s.write_count < 1 ||
+                s.writes[s.write_count - 1].reg != 0xbd ||
+                s.writes[s.write_count - 1].value != 0x00) {
+                fprintf(stderr, "sound: GSND 0 missing C3 BD cleanup\n");
+                sound_free(&s); return 0;
+            }
+        }
         if (i == 7) {
+            /* Original 0x16D5 launch preamble (6 writes) and 0xAB=8 applied
+               to patch 0x6a level bytes (0x01/0x0d -> 0x09/0x15). */
+            static const uint8_t lreg[6] = {0x60,0x63,0x80,0x83,0xb0,0xb0};
+            static const uint8_t lval[6] = {0xff,0xff,0xff,0xff,0x00,0x20};
+            if (s.write_count < 13) { sound_free(&s); return 0; }
+            for (int k = 0; k < 6; k++) {
+                if (s.writes[k].reg != lreg[k] || s.writes[k].value != lval[k]) {
+                    fprintf(stderr, "sound: GSND 7 launch write %d mismatch\n", k);
+                    sound_free(&s); return 0;
+                }
+            }
+            if (s.writes[11].reg != 0x40 || s.writes[11].value != 0x09 ||
+                s.writes[12].reg != 0x43 || s.writes[12].value != 0x15) {
+                fprintf(stderr, "sound: GSND 7 attenuation mismatch (%02x/%02x)\n",
+                        s.writes[11].value, s.writes[12].value);
+                sound_free(&s); return 0;
+            }
             /* Recovered speaker stream 7: 450,440,523,554 Hz at 0/54/109/164 ms
                (gate-off zero-frequency writes lie between the notes). */
             static const uint16_t f[4] = {450, 440, 523, 554};

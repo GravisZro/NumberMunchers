@@ -189,6 +189,8 @@ static const char *rule_text(char *buf, size_t n) {
 /* Exact entity draw from 0x11f26 (including motion stretch/clipping). */
 static void draw_entity_11f26(Entity *e, int speed_x, int speed_y) {
     if (!e->active || e->frame < 0) return;
+    /* 0x114cf skips 0x11f26 when both current cell and target cell are
+       negative (the flag variables it sets stay zero). */
     if (e->cell < 0 && e->target_cell < 0) return;
     int species = e->species;
     if (species < 0) species = 0;
@@ -299,7 +301,8 @@ static void draw_game_modal(uint8_t white) {
     int value = st.msg_value;
     if (g_game.mode == 0 || g_game.mode == 1) {
         char line[128];
-        snprintf(line, sizeof(line), "%d is not a %s of %d.", value,
+        snprintf(line, sizeof(line), "\"%d is not a %s of %d\".",
+                 value,
                  g_game.mode == 0 ? "multiple" : "factor",
                  g_game.mode == 0 ? g_game.target[0] : g_game.target[1]);
         draw_center_164(base + 5, line, white);

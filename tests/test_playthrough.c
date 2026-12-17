@@ -557,7 +557,8 @@ static void ref_draw_modal(RefFb *fb)
     char line[192];
     if (mode == 0 || mode == 1) {
         int shown = -val;
-        snprintf(line, sizeof(line), "%d is not a %s of %d.", shown,
+        snprintf(line, sizeof(line), "\"%d is not a %s of %d\".",
+                 shown,
                  mode == 0 ? "multiple" : "factor",
                  mode == 0 ? rds16_ds(DS_TARGET_MULT)
                            : rds16_ds(DS_TARGET_FACT));

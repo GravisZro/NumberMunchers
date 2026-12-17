@@ -80,6 +80,7 @@ void ui_update(double dt);
 void ui_mouse_click(int x, int y);
 int  ui_poll_joystick(void);
 void ui_joy_repeat_adjust(int delta);
+void ui_alt_exit_to_menu(void);
 
 /* Hardware input bridge implemented in main.c (SDL2). */
 int  nm_joy_present(void);

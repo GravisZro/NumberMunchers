@@ -1,4 +1,5 @@
 #include "data.h"
+#include "game.h"
 #include <string.h>
 #include <stdio.h>
 
@@ -84,35 +85,36 @@ const char *cfg_get_path(void) { return g_cfg_path; }
 
 int cfg_load_file(void) {
     FILE *f = fopen(g_cfg_path, "rb");
-    if (!f) return 0;
-    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 0; }
+    if (!f) return CFG_LOAD_OPEN;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return CFG_LOAD_FORMAT; }
     long len = ftell(f);
     /* 0xc4bb: exact file length must be 0x88c (2188) bytes. */
     if (len != CFG_SIZE || fseek(f, 0, SEEK_SET) != 0) {
         fclose(f);
-        return 0;
+        return CFG_LOAD_FORMAT;
     }
     uint8_t buf[CFG_SIZE];
     size_t n = fread(buf, 1, CFG_SIZE, f);
     fclose(f);
-    if (n != CFG_SIZE) return 0;
-    if (memcmp(buf, "MECC", 4) != 0) return 0;
-    /* 0xc48a: config version word at +4 must be < 2. */
-    int version = buf[4] | (buf[5] << 8);
-    if (version > 1) return 0;
+    if (n != CFG_SIZE) return CFG_LOAD_FORMAT;
+    if (memcmp(buf, "MECC", 4) != 0) return CFG_LOAD_FORMAT;
+    /* 0xc48a: signed word config version at +4 must be <= 1. */
+    int16_t version = (int16_t)(buf[4] | (buf[5] << 8));
+    if (version > 1) return CFG_LOAD_FORMAT;
     /* 0xc552..0xc565: Hall of Fame block 0 header must be count<=10,
        stride/count word +2 == 10, name length word +4 == 25. */
     const uint8_t *h0 = buf + HOF_BLOCK_BASE;
-    int hcount = h0[0] | (h0[1] << 8);
+    int16_t hcount = (int16_t)(h0[0] | (h0[1] << 8));
     int h10 = h0[2] | (h0[3] << 8);
     int h25 = h0[4] | (h0[5] << 8);
-    if (hcount > HOF_MAX || h10 != HOF_MAX || h25 != 25) return 0;
+    if (hcount > HOF_MAX || h10 != HOF_MAX || h25 != 25) return CFG_LOAD_FORMAT;
     memcpy(g_cfg, buf, CFG_SIZE);
     /* 0xc09f..0xc0ef: enabled joystick with saved thresholds activates the
        runtime calibrated bit in 5aaa/config 0x52 (disk copy strips it). */
     if ((g_cfg[0x52] & 0x01) &&
         (g_cfg[0x86] | (g_cfg[0x87] << 8))) {
         g_cfg[0x52] |= 0x02;
+        game_set_input_ready(1); /* 0xc0f4 */
     }
     return 1;
 }

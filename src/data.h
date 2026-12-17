@@ -38,7 +38,9 @@ extern uint8_t g_cfg[CFG_SIZE];
 void cfg_set_defaults(void);
 void cfg_set_path(const char *path);
 const char *cfg_get_path(void);
-int  cfg_load_file(void);
+#define CFG_LOAD_OPEN   (-1) /* cannot open the specified file */
+#define CFG_LOAD_FORMAT (-2) /* length/magic/version/HoF format error */
+int  cfg_load_file(void); /* 1 on success, CFG_LOAD_* on failure */
 int  cfg_save_file(void);
 int  cfg_get_word(int off);
 void cfg_set_word(int off, int v);

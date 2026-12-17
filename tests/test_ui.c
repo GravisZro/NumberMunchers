@@ -87,7 +87,7 @@ static void test_joystick_mapping(void)
     uint8_t table[64];
     load_orig_key_table(table);
     cfg_set_defaults();
-    cfg_set_byte(0x52, 0x01);
+    cfg_set_byte(0x52, 0x03);
     cfg_set_word(0x86, 200); /* y low */
     cfg_set_word(0x88, 800); /* y high */
     cfg_set_word(0x8c, 200); /* x low */
@@ -124,7 +124,7 @@ static void test_joystick_mapping(void)
     t_joy_x = 0; t_joy_y = 0; t_joy_buttons[0] = 1;
     check_i32("disabled joystick", ui_poll_joystick(), 0);
     cfg_set_byte(0x52, 0x01);
-    cfg_set_word(0x86, 0);
+    cfg_set_word(0x86, 200);
     check_i32("uncalibrated joystick", ui_poll_joystick(), 0);
     cfg_set_word(0x86, 200);
 
@@ -132,7 +132,7 @@ static void test_joystick_mapping(void)
        table key on press edge, suppress while held, and re-arm on release. */
     ui_init();
     g_state = ST_MENU;
-    cfg_set_byte(0x52, 0x01);
+    cfg_set_byte(0x52, 0x03);
     cfg_set_word(0x86, 200);
     cfg_set_word(0x88, 800);
     cfg_set_word(0x8c, 200);
@@ -157,7 +157,7 @@ static void test_joystick_mapping(void)
        tick clock passes next-delay/2, then returned once last >= next. */
     ui_init();
     g_state = ST_MENU;
-    cfg_set_byte(0x52, 0x01);
+    cfg_set_byte(0x52, 0x03);
     cfg_set_word(0x86, 200);
     cfg_set_word(0x88, 800);
     cfg_set_word(0x8c, 200);
@@ -188,6 +188,7 @@ static void test_calibration_thresholds(void)
 {
     cfg_set_defaults();
     t_joy_present = 1;
+    t_joy_x = 512; t_joy_y = 512;
     ui_enter_option_calibrate();
     snprintf(t_case, sizeof(t_case), "calibration");
     check_i32("cal step starts at center when attached", g_cal_step, 0);
@@ -240,6 +241,22 @@ static void test_calibration_thresholds(void)
     t_joy_present = 1;
     ui_key(K_SPACE);
     check_i32("attached key advances to center", g_cal_step, 0);
+    g_state = ST_MENU;
+
+    /* 0x13244 three-sample probe: axis-0 zero fails; success sets
+       provisional sum +/- sum/4 thresholds. */
+    cfg_set_defaults();
+    t_joy_present = 1;
+    t_joy_x = 0; t_joy_y = 500;
+    ui_enter_option_calibrate();
+    check_i32("probe rejects zero axis0 sample", g_cal_step, -1);
+    t_joy_x = 100; t_joy_y = 200;
+    ui_key(K_SPACE);
+    check_i32("probe retry starts center", g_cal_step, 0);
+    check_i32("provisional x low", g_cal_x_low, 225);
+    check_i32("provisional x high", g_cal_x_high, 375);
+    check_i32("provisional y low", g_cal_y_low, 450);
+    check_i32("provisional y high", g_cal_y_high, 750);
     g_state = ST_MENU;
 }
 
@@ -540,7 +557,9 @@ static void test_erase_hof_flow(void)
     ui_key('x');
     check_i32("empty mode ignores non-dismiss key", g_state, ST_OPT_ERASE_MODE);
     ui_key(K_SPACE);
-    check_i32("empty mode space returns selection", g_state, ST_OPT_ERASE);
+    check_i32("empty mode space ignored", g_state, ST_OPT_ERASE_MODE);
+    ui_key(K_ENTER);
+    check_i32("empty mode enter returns selection", g_state, ST_OPT_ERASE);
 
     /* Erase ALL Lists uses confirmation and default No selection. */
     g_opt_sub_sel = 6;
@@ -607,8 +626,8 @@ static void test_generic_yesno_prompts(void)
     g_state = ST_MENU_PLAY_PROMPT;
     g_prompt_return = 1;
     ui_key('x');
-    check_i32("play prompt other key confirms No",
-              g_state, ST_MODE_SELECT);
+    check_i32("play prompt other key confirms No to menu",
+              g_state, ST_MENU);
 
     /* Play-again prompt: initially Yes; N selects No and waits. */
     g_game.selected_mode = 0;
@@ -944,7 +963,7 @@ static void test_mouse_widget_selection(void)
     /* Yes/No widget: clicking initial No activates; clicking Yes selects. */
     g_prompt_return = 1;
     ui_mouse_click(180, 108);
-    check_i32("click selected No confirms No", g_state, ST_MODE_SELECT);
+    check_i32("click selected No confirms No to menu", g_state, ST_MENU);
     ui_enter_menu();
     g_state = ST_MENU_PLAY_PROMPT;
     g_prompt_return = 1;
@@ -1021,7 +1040,7 @@ static void test_joystick_orig_oracle(void)
     cfg_set_defaults();
     ui_init();
     g_state = ST_MENU;
-    cfg_set_byte(0x52, 0x01);
+    cfg_set_byte(0x52, 0x03);
     cfg_set_word(0x86, ylow);
     cfg_set_word(0x88, yhigh);
     cfg_set_word(0x8c, xlow);
@@ -1180,9 +1199,7 @@ static void test_audit_regressions(void)
         g_mode_sel = pick_idx;
         ui_key(K_ENTER);
         check_i32("mode select remembers choice", g_last_selected_mode, pick_mode);
-        g_state = ST_MENU_PLAY_PROMPT;
-        g_prompt_return = 1;
-        ui_key(K_ENTER);
+        ui_enter_mode_select(g_last_selected_mode);
         check_i32("reopened mode select state", g_state, ST_MODE_SELECT);
         int want_sel = 0;
         for (int i = 0; i < g_mode_count; i++)
@@ -1384,6 +1401,7 @@ static void test_audit_regressions(void)
     cfg_set_defaults();
     t_joy_present = 1;
     ui_init();
+    t_joy_x = 512; t_joy_y = 512;
     ui_enter_option_calibrate();
     t_joy_x = 500; t_joy_y = 520; ui_key(K_SPACE);
     t_joy_x = 100; t_joy_y = 520; ui_key(K_SPACE);
@@ -1395,9 +1413,9 @@ static void test_audit_regressions(void)
     check_i32("calibration sets input ready", game_input_ready(), 1);
     cfg_set_byte(0x52, cfg_get_byte(0x52) | 0x01);
     g_joy_repeat_delay = 4;
-    ui_joy_repeat_adjust(20);
+    for (int k = 0; k < 20; k++) ui_joy_repeat_adjust(1);
     check_i32("joystick repeat max 10", g_joy_repeat_delay, 10);
-    ui_joy_repeat_adjust(-20);
+    for (int k = 0; k < 20; k++) ui_joy_repeat_adjust(-1);
     check_i32("joystick repeat min 1", g_joy_repeat_delay, 1);
     g_state = ST_MENU;
 
@@ -1421,6 +1439,123 @@ static void test_audit_regressions(void)
     check_i32("zero set_event does not arm pending", input_take_pending(), 0);
     input_clear();
     check_i32("input_clear clears event flag 1", event_get(1), 0);
+    /* Event[1] physically aliases the input queue count word. */
+    input_push('a'); input_push('b');
+    check_i32("event flag1 aliases queue count", event_get(1), 2);
+    set_event(1, 5);
+    check_i32("set_event(1,n) writes queue count", event_get(1), 5);
+    set_event(1, 0);
+    input_clear();
+
+    /* Plain list screens ignore Space; only Enter activates. */
+    cfg_set_defaults();
+    ui_init();
+    ui_enter_menu();
+    ui_key(K_SPACE);
+    check_i32("main menu space ignored", g_state, ST_MENU);
+    ui_enter_options();
+    ui_key(K_SPACE);
+    check_i32("options space ignored", g_state, ST_OPTIONS);
+    ui_enter_mode_select(0);
+    if (g_state == ST_MODE_SELECT) {
+        ui_key(K_SPACE);
+        check_i32("mode select space ignored", g_state, ST_MODE_SELECT);
+    }
+    ui_enter_option_difficulty();
+    ui_key(K_SPACE);
+    check_i32("difficulty space ignored", g_state, ST_OPT_DIFFICULTY);
+    ui_key(K_ESC);
+
+    /* Set Content sequence persists 1=in-order / 0=random in config. */
+    cfg_set_defaults();
+    ui_enter_option_content();
+    cfg_set_byte(0x2e, 0);
+    g_content_row = 0; g_content_col = 2;
+    ui_key(K_SPACE);
+    check_i32("sequence toggle to in-order", cfg_get_byte(0x2e), 1);
+    ui_key(K_SPACE);
+    check_i32("sequence toggle to random", cfg_get_byte(0x2e), 0);
+
+    /* Enter with exactly one normal game clears Challenge. */
+    cfg_set_defaults();
+    for (int k = 0; k < 5; k++) cfg_set_byte(0x28 + k, 0);
+    cfg_set_byte(0x28, 1);
+    cfg_set_byte(0x28 + 5, 1);
+    ui_enter_option_content();
+    ui_key(K_ENTER);
+    check_i32("single mode enter clears challenge", cfg_get_byte(0x28 + 5), 0);
+    check_i32("single mode enter accepts", g_state, ST_OPTIONS);
+
+    /* Operations dialog generic list navigation. */
+    cfg_set_defaults();
+    ui_enter_option_content();
+    g_content_row = 3; g_content_col = 3;
+    ui_key(K_SPACE);
+    ui_key(K_LEFT);
+    check_i32("ops left wraps to row3", g_content_ops_row, 3);
+    ui_key(K_RIGHT);
+    check_i32("ops right wraps to row0", g_content_ops_row, 0);
+    ui_key(K_END);
+    check_i32("ops end selects row3", g_content_ops_row, 3);
+    ui_key(K_HOME);
+    check_i32("ops home selects row0", g_content_ops_row, 0);
+    ui_key('3');
+    check_i32("ops digit selects row2", g_content_ops_row, 2);
+    ui_key(K_ESC);
+
+    /* Calibration Esc still executes the current capture step. */
+    cfg_set_defaults();
+    t_joy_present = 1;
+    t_joy_x = 400; t_joy_y = 600;
+    ui_enter_option_calibrate();
+    ui_key(K_ESC);
+    check_i32("calibration escape captures center", g_cal_center_x, 400);
+    check_i32("calibration escape returns options", g_state, ST_OPTIONS);
+    g_opt_sel = 6;
+    ui_enter_option_calibrate();
+    g_cal_step = 5;
+    cfg_set_byte(0x52, 0x01);
+    ui_key(K_ESC);
+    check_i32("calibration step5 escape sets runtime bit",
+              cfg_get_byte(0x52) & 2, 2);
+
+    /* Alt+M/P exit from Hall after the 15-tick wait. */
+    cfg_set_defaults();
+    ui_init();
+    ui_enter_hall(0, 7);
+    ui_alt_exit_to_menu();
+    check_i32("hall alt exit waits", g_state, ST_HALL);
+    ui_update(0.6);
+    check_i32("hall alt exit reaches menu", g_state, ST_MENU);
+
+    /* Font5 range filter skips bytes outside 0x20..0x7a. */
+    check_i32("font5 width skips tab", gfx_text_width("\tA", 5),
+              gfx_text_width("A", 5));
+    check_i32("font5 width skips high byte", gfx_text_width("\x7f" "A", 5),
+              gfx_text_width("A", 5));
+}
+
+static void test_config_load_errors(void)
+{
+    snprintf(t_case, sizeof(t_case), "config_load_errors");
+    cfg_set_defaults();
+    const char *missing = "/tmp/opencode/nm_missing_cfg_test";
+    unlink(missing);
+    cfg_set_path(missing);
+    check_i32("missing custom config open error", cfg_load_file(), CFG_LOAD_OPEN);
+
+    const char *bad = "/tmp/opencode/nm_bad_cfg_test";
+    FILE *f = fopen(bad, "wb");
+    if (f) { fputc('x', f); fclose(f); }
+    cfg_set_path(bad);
+    check_i32("short custom config format error", cfg_load_file(), CFG_LOAD_FORMAT);
+
+    f = fopen(bad, "wb");
+    if (f) { fwrite(nm_conf_default, 1, CFG_SIZE, f); fclose(f); }
+    cfg_set_path(bad);
+    check_i32("valid embedded config loads", cfg_load_file(), 1);
+    unlink(bad);
+    cfg_set_path("nm.cfg");
 }
 
 int main(void)
@@ -1437,6 +1572,7 @@ int main(void)
     test_title_intro_sound_events();
     test_save_error_dialog_overlay();
     test_audit_regressions();
+    test_config_load_errors();
     test_joystick_orig_oracle();
     if (g_failures) {
         fprintf(stderr, "%d/%d checks failed\n", g_failures, g_checks);

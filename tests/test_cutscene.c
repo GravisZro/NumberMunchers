@@ -644,7 +644,7 @@ static void test_cutscene_setup_teardown_timing_audio(void)
     /* C-side audio bank setup/teardown and timing constants. */
     g_case = "c_timing_audio";
     check_i32("15 original ticks at 60Hz", orig_ticks_to_60hz(15), 31);
-    check_i32("50 original ticks at 60Hz", orig_ticks_to_60hz(50), 103);
+    check_i32("50 original ticks at 60Hz", orig_ticks_to_60hz(51), 105);
     for (int si = 0; si < 5; si++) {
         if (!load_scene_script(si)) { g_failures++; continue; }
         check_i32("C ADLI scene bank", sound_get_adli_bank(), 11 + si);
@@ -674,9 +674,8 @@ static void test_cutscene_setup_teardown_timing_audio(void)
                 double before = g_scene_accum;
                 int phase_before = g_scene_phase;
                 game_update(1);
-                int ticked = g_scene_accum < before ||
-                             (phase_before == SCENE_PLAY &&
-                              g_scene_phase != SCENE_PLAY);
+                (void)phase_before;
+                int ticked = g_scene_accum < before;
                 if (ticked) {
                     total_ticks++;
                     int expected_frame = (int)ceil(total_ticks * step - 1e-9);
@@ -912,8 +911,8 @@ static void test_c_level_clear_cartoon_cycle(void)
     }
     check_i32("cartoon reached teardown hold",
               g_scene_phase, SCENE_TEARDOWN_HOLD);
-    check_i32("teardown hold timer = 50 original ticks",
-              g_scene_timer, orig_ticks_to_60hz(50));
+    check_i32("teardown hold timer = 50 original ticks (51 transitions)",
+              g_scene_timer, orig_ticks_to_60hz(51));
     check_i32("teardown play frames positive", play_frames > 1000, 1);
 
     /* The 50-tick teardown wait is interruptible by a key (0xa7e:0x945). */
