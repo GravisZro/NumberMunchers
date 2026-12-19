@@ -76,10 +76,6 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v7
-      - name: Set up MSVC x86 toolchain
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: x86
       - name: Download SDL2 Visual C++ development libraries
         run: |
           Invoke-WebRequest -Uri `
@@ -88,16 +84,13 @@ jobs:
           Expand-Archive -Path SDL2-VC.zip -DestinationPath .
       - name: Configure and build with MSVC
         run: |
-          cmake -S . -B build-win32 -G Ninja `
-            -DCMAKE_C_COMPILER=cl `
-            -DCMAKE_CXX_COMPILER=cl `
+          cmake -S . -B build-win32 -A Win32 `
             -DSDL2_DIR="$PWD/SDL2-2.30.9/cmake" `
-            -DCMAKE_BUILD_TYPE=Release `
             -DNM_BUILD_TESTS=OFF
-          cmake --build build-win32
+          cmake --build build-win32 --config Release
       - name: Package zip
         run: |
-          Copy-Item build-win32/nmunchers.exe nmunchers.exe
+          Copy-Item build-win32/Release/nmunchers.exe nmunchers.exe
           Copy-Item SDL2-2.30.9/lib/x86/SDL2.dll SDL2.dll
           Compress-Archive -Path nmunchers.exe, SDL2.dll, README.md, LICENSE `
             -DestinationPath number-munchers-win32.zip -Force
@@ -115,10 +108,6 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v7
-      - name: Set up MSVC x64 toolchain
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: x64
       - name: Download SDL2 Visual C++ development libraries
         run: |
           Invoke-WebRequest -Uri `
@@ -127,16 +116,13 @@ jobs:
           Expand-Archive -Path SDL2-VC.zip -DestinationPath .
       - name: Configure and build with MSVC
         run: |
-          cmake -S . -B build-win64 -G Ninja `
-            -DCMAKE_C_COMPILER=cl `
-            -DCMAKE_CXX_COMPILER=cl `
+          cmake -S . -B build-win64 -A x64 `
             -DSDL2_DIR="$PWD/SDL2-2.30.9/cmake" `
-            -DCMAKE_BUILD_TYPE=Release `
             -DNM_BUILD_TESTS=OFF
-          cmake --build build-win64
+          cmake --build build-win64 --config Release
       - name: Package zip
         run: |
-          Copy-Item build-win64/nmunchers.exe nmunchers.exe
+          Copy-Item build-win64/Release/nmunchers.exe nmunchers.exe
           Copy-Item SDL2-2.30.9/lib/x64/SDL2.dll SDL2.dll
           Compress-Archive -Path nmunchers.exe, SDL2.dll, README.md, LICENSE `
             -DestinationPath number-munchers-win64.zip -Force
