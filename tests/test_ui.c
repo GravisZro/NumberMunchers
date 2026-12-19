@@ -626,8 +626,8 @@ static void test_generic_yesno_prompts(void)
     g_state = ST_MENU_PLAY_PROMPT;
     g_prompt_return = 1;
     ui_key('x');
-    check_i32("play prompt other key confirms No to menu",
-              g_state, ST_MENU);
+    check_i32("play prompt other key confirms No to mode select",
+              g_state, ST_MODE_SELECT);
 
     /* Play-again prompt: initially Yes; N selects No and waits. */
     g_game.selected_mode = 0;
@@ -963,7 +963,8 @@ static void test_mouse_widget_selection(void)
     /* Yes/No widget: clicking initial No activates; clicking Yes selects. */
     g_prompt_return = 1;
     ui_mouse_click(180, 108);
-    check_i32("click selected No confirms No to menu", g_state, ST_MENU);
+    check_i32("click selected No confirms No to mode select",
+              g_state, ST_MODE_SELECT);
     ui_enter_menu();
     g_state = ST_MENU_PLAY_PROMPT;
     g_prompt_return = 1;
@@ -1199,7 +1200,9 @@ static void test_audit_regressions(void)
         g_mode_sel = pick_idx;
         ui_key(K_ENTER);
         check_i32("mode select remembers choice", g_last_selected_mode, pick_mode);
-        ui_enter_mode_select(g_last_selected_mode);
+        g_state = ST_MENU_PLAY_PROMPT;
+        g_prompt_return = 1;
+        ui_key(K_ENTER);
         check_i32("reopened mode select state", g_state, ST_MODE_SELECT);
         int want_sel = 0;
         for (int i = 0; i < g_mode_count; i++)

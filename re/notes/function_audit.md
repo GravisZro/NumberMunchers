@@ -33,8 +33,9 @@ when a caller-level path already handled them).
 * Plain list screens accept Enter only (Space no longer activates main menu,
   mode/Hall select, Options or Difficulty).
 * Main-menu Escape enters attract/demo instead of quitting.
-* Play-instructions prompt No returns to the main menu; only Yes opens
-  instructions and then mode select.
+* Play-instructions prompt: No/other keys proceed to mode select; Yes shows
+  instructions and then mode select; only Esc (at the prompt or in
+  instructions) returns to the main menu.
 * Mode/Hall selector now has no synthetic all-six fallback, auto-selects a
   single enabled mode, and initializes/updates the remembered mode.
 * Set Content Enter with exactly one normal game clears Challenge; sequence

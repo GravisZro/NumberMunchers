@@ -1946,8 +1946,10 @@ void ui_key(int key) {
                 g_info_cancel = 1; /* mark came from prompt */
                 ui_enter_info(6, 5, ST_MENU_PLAY_PROMPT);
             } else {
-                /* No returns 0 -> action 7 main menu (0x129e1..0x129ee). */
-                ui_enter_menu();
+                /* 0x12a6a returns 1 for No/other keys so play continues to
+                   the mode selector; only Esc (or Esc during instructions)
+                   returns 0 and aborts to the main menu. */
+                ui_enter_mode_select(g_last_selected_mode);
             }
         }
         break;
