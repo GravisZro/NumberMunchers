@@ -96,6 +96,7 @@ static HofEntry g_erase_entries[HOF_MAX];
 static int g_erase_entry_count = 0;
 static int g_erase_entry_sel = 0;
 static int g_erase_all_yes = 0;
+static int g_erase_empty_after_delete = 0;
 /* Hall-of-Fame name-entry message variant (0xc62e):
    1 = normal qualifier, 2 = new best score, 3 = perfect 1,000,000 score. */
 static int g_name_msg_kind = 1;
@@ -509,6 +510,7 @@ void ui_enter_hof_select(void) {
         int mode = g_mode_list[0];
         g_last_selected_mode = mode;
         g_hof_sel = mode;
+        g_hall_return = ST_MENU;
         ui_enter_hall(mode, 7);
         return;
     }
@@ -607,6 +609,7 @@ static void ui_enter_option_erase_mode(int mode) {
     g_erase_entry_count = 0;
     hof_load_mode(mode, g_erase_entries, &g_erase_entry_count);
     g_erase_entry_sel = 0;
+    g_erase_empty_after_delete = 0;
     g_state = ST_OPT_ERASE_MODE;
 }
 
@@ -620,6 +623,7 @@ static void erase_mode_delete_selected(void) {
     if (g_erase_entry_sel >= g_erase_entry_count && g_erase_entry_count > 0)
         g_erase_entry_sel = g_erase_entry_count - 1;
     if (g_erase_entry_sel < 0) g_erase_entry_sel = 0;
+    if (g_erase_entry_count == 0) g_erase_empty_after_delete = 1;
 }
 
 void ui_enter_option_password(void) {
@@ -1357,10 +1361,17 @@ static void draw_option_erase_mode(void) {
     snprintf(title, sizeof(title), "Erase Hall of Fame:%s", nm_mode_names[g_erase_mode]);
     draw_text_box(0x48, 0, 3, 0, 3, title);
     if (g_erase_entry_count == 0) {
-        draw_text_box(0x80, 0, 3, 0, 3,
-            "\nThere are currently no entries in the\nHall of Fame.\n");
-        draw_text_box(0x46, 0x0fff, 3, 0, 3,
-            "\nPress Space Bar to continue.\n");
+        if (g_erase_empty_after_delete) {
+            draw_text_box(0x80, 0, 3, 0, 3,
+                "There are no more entries in the\nHall of Fame.\n");
+            draw_text_box(0x04, 172, 3, 0, 3,
+                "\nPress Enter to accept changes.\nEscape: Cancel changes");
+        } else {
+            draw_text_box(0x80, 0, 3, 0, 3,
+                "\nThere are currently no entries in the\nHall of Fame.\n");
+            draw_text_box(0x46, 0x0fff, 3, 0, 3,
+                "\nPress Space Bar to continue.\n");
+        }
         return;
     }
     for (int i = 0; i < g_erase_entry_count; i++) {
@@ -1704,13 +1715,13 @@ static void update_content_from_keys(int key) {
     }
     if (g_content_dialog == 2) { /* Modify Other: Multiples */
         if (g_content_substage == 1) {
-            /* 0x15228: substage-1 key table accepts Esc/Enter only; Esc
-               returns to the numeric input substage, Enter commits. */
+            /* 0x1543c confirmation waits on DS:0x864 (Esc/Enter/Space);
+               Esc returns to numeric input, Enter or Space commits. */
             if (key == K_ESC) {
                 g_content_substage = 0;
                 g_content_input[0] = 0;
                 g_content_error = 0;
-            } else if (key == K_ENTER) {
+            } else if (key == K_ENTER || key == K_SPACE) {
                 cfg_set_word(0x48, g_content_new_val);
                 g_content_dialog = 0;
             }
@@ -2114,9 +2125,24 @@ void ui_key(int key) {
         break;
     case ST_OPT_ERASE_MODE:
         if (g_erase_entry_count == 0) {
-            /* 0xa2f1 empty-list wait uses DS:864: ESC/Enter/Space only. */
-            if (key == K_ESC || key == K_ENTER)
+            if (!g_erase_empty_after_delete) {
+                /* Initial empty mode screen waits via DS:0x864 (Esc/Enter/
+                   Space), then saves/returns to erase-select. */
+                if (key == K_ESC || key == K_ENTER || key == K_SPACE) {
+                    hof_save_mode(g_erase_mode, g_erase_entries, 0);
+                    ui_save_cfg();
+                    ui_enter_option_erase_keep();
+                }
+            } else if (key == K_ESC) {
+                /* 0xa2c0/0xa5c2: Esc reloads from config and exits. */
                 ui_enter_option_erase_keep();
+            } else if (key == K_ENTER || key == 0xfd) {
+                /* 0xa2f1 post-delete DS:0x801 wait: Enter/right release
+                   accepts the now-empty list and saves it. */
+                hof_save_mode(g_erase_mode, g_erase_entries, 0);
+                ui_save_cfg();
+                ui_enter_option_erase_keep();
+            }
         } else if (ui_list_nav_key(key, g_erase_entry_count,
                                    &g_erase_entry_sel)) {
             break;
@@ -2377,6 +2403,7 @@ int ui_poll_joystick(void) {
 }
 
 void ui_mouse_click(int x, int y) {
+    if (g_cfg_save_error) return; /* 0x7a91 hides cursor and waits keyboard */
     switch (g_state) {
     case ST_VERSION:
         ui_key(K_SPACE);
@@ -2430,7 +2457,9 @@ void ui_mouse_click(int x, int y) {
     }
     case ST_HALL:
     case ST_INFO:
-        /* Original wait-key loops accept keyboard Esc/Enter/Space only. */
+        /* DS:0x864 waits convert left-button release (event type 2) to
+           Space, which is an accepted key for these footer prompts. */
+        ui_key(K_SPACE);
         break;
     case ST_OPTIONS:
         for (int i = 0; i < 6; i++) {
@@ -2476,8 +2505,10 @@ void ui_mouse_click(int x, int y) {
         break;
     case ST_OPT_ERASE_MODE:
         if (g_erase_entry_count == 0) {
-            /* DS:0x801 empty-list wait includes mouse code 0xFD. */
-            ui_key(K_ENTER);
+            if (!g_erase_empty_after_delete)
+                ui_key(K_SPACE); /* initial empty wait DS:0x864 */
+            /* post-delete wait DS:0x801 ignores left release->Space */
+            break;
         } else {
             for (int i = 0; i < g_erase_entry_count; i++) {
                 int yy = ERASE_ENTRY_Y0 + i * ERASE_ENTRY_STEP;
@@ -2493,11 +2524,21 @@ void ui_mouse_click(int x, int y) {
         }
         break;
     case ST_OPT_CONTENT:
+        if (g_content_error) {
+            /* 0xa7e:0x78a wait converts left click to Space. */
+            update_content_from_keys(K_SPACE);
+            break;
+        }
+        if (g_content_dialog == 4 ||
+            (g_content_dialog == 2 && g_content_substage == 1)) {
+            /* Help pages and max-multiplier confirm wait on DS:0x864. */
+            update_content_from_keys(K_SPACE);
+            break;
+        }
         if (g_content_dialog == 3) {
             /* Modify Other: Operations rows use the generic list widget
                mouse path: a click on the Use value of a different row only
                selects it; clicking the selected row toggles it (Space). */
-            if (g_content_error) break;
             for (int k = 0; k < 4; k++) {
                 int yy = 49 + k * 24;
                 if (y >= yy - 1 && y <= yy + 8 &&
@@ -2529,6 +2570,11 @@ void ui_mouse_click(int x, int y) {
         }
         break;
     case ST_OPT_CALIBRATE:
+        /* 0xa7e:0x78a wait converts left click to Space. */
+        ui_key(K_SPACE);
+        break;
+    case ST_OPT_PASSWORD_PROMPT:
+        if (g_pw_rejected) ui_key(K_SPACE);
         break;
     default:
         break;

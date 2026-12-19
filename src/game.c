@@ -1187,11 +1187,11 @@ void game_update(int ticks) {
 void game_mouse_click(int x, int y) {
     if (g_scene_active) return;
     if (game_attract_active()) return;
-    if (g_msg_modal) { game_key(K_SPACE); return; }
     if (g_game.quit_confirm) {
         /* Generic 0xd430 Yes/No widget mouse semantics: clicking a different
            choice only selects it; clicking the already-selected choice
-           activates it (same as the UI menu/yes-no dialogs). */
+           activates it (same as the UI menu/yes-no dialogs).  This prompt is
+           drawn above the explanation modal and receives hits first. */
         if (x >= 113 && x <= 157 && y >= 109 && y <= 118) {
             if (g_quit_sel == 1) game_key(K_ENTER);
             else g_quit_sel = 1;
@@ -1201,6 +1201,7 @@ void game_mouse_click(int x, int y) {
         }
         return;
     }
+    if (g_msg_modal) { game_key(K_SPACE); return; }
     if (g_game.paused || g_game.game_over || g_level_clear_pending) return;
     /* 0x137d6 board mouse handler: map click to cell, push negative cell
        key just like the original (cell 0 -> 0 is ignored). */
@@ -1245,6 +1246,9 @@ void game_key(int key) {
         } else if (key == K_ESC) {
             g_game.quit_confirm = 0;
             g_quit_sel = 2;
+            /* If this confirm was opened from the explanation modal
+               (0x109b2/0x10b66), Esc/No returns from the modal (0x109cd). */
+            if (g_msg_modal) g_msg_modal = 0;
         } else {
             /* Any other non-selection key confirms the current choice like
                the generic 0x1218:0xdef widget.  Original calls 0x88b2 and
@@ -1258,6 +1262,7 @@ void game_key(int key) {
                 g_game.game_over_timer = 1;
             } else {
                 g_game.quit_confirm = 0;
+                if (g_msg_modal) g_msg_modal = 0; /* 0x109cd restores modal */
             }
             g_quit_sel = 2;
         }

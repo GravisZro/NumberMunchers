@@ -457,10 +457,8 @@ static void test_password_flow(void)
     ui_key(K_ENTER);
     check_i32("ops enter with none enabled shows error", g_content_error, 1);
     ui_mouse_click(210, 49 + 2 * 24);
-    check_i32("ops mouse ignored while error modal active",
-              g_content_error, 1);
-    ui_key(K_SPACE);
-    check_i32("ops mouse error dismissed", g_content_error, 0);
+    check_i32("ops mouse click dismisses error modal",
+              g_content_error, 0);
     ui_key(K_ESC);
     check_i32("ops mouse escape restores mask", cfg_get_byte(0x4a + 2), 0);
     check_i32("ops mouse escape closes dialog", g_content_dialog, 0);
@@ -557,9 +555,7 @@ static void test_erase_hof_flow(void)
     ui_key('x');
     check_i32("empty mode ignores non-dismiss key", g_state, ST_OPT_ERASE_MODE);
     ui_key(K_SPACE);
-    check_i32("empty mode space ignored", g_state, ST_OPT_ERASE_MODE);
-    ui_key(K_ENTER);
-    check_i32("empty mode enter returns selection", g_state, ST_OPT_ERASE);
+    check_i32("empty mode space returns selection", g_state, ST_OPT_ERASE);
 
     /* Erase ALL Lists uses confirmation and default No selection. */
     g_opt_sub_sel = 6;
@@ -584,6 +580,31 @@ static void test_erase_hof_flow(void)
     check_i32("erase all clears mode0", count, 0);
     hof_load_mode(1, list, &count);
     check_i32("erase all clears mode1", count, 0);
+
+    /* Deleting the last entry shows the post-delete DS:0x801 wait:
+       Space/left click ignored, Enter saves the empty list, Esc cancels. */
+    cfg_set_defaults();
+    hof_clear_all();
+    hof_insert_mode(0, "Solo", 100);
+    ui_enter_option_erase();
+    ui_key(K_ENTER);
+    ui_key(K_SPACE); /* delete last entry */
+    check_i32("last entry deletion leaves working count zero",
+              g_erase_entry_count, 0);
+    check_i32("post-delete empty flag set", g_erase_empty_after_delete, 1);
+    ui_key(K_SPACE);
+    check_i32("post-delete space ignored", g_state, ST_OPT_ERASE_MODE);
+    ui_key(K_ESC);
+    check_i32("post-delete escape returns", g_state, ST_OPT_ERASE);
+    hof_load_mode(0, list, &count);
+    check_i32("post-delete escape cancels deletion", count, 1);
+
+    ui_key(K_ENTER);
+    ui_key(K_SPACE); /* delete last again */
+    ui_key(K_ENTER); /* accept empty list */
+    check_i32("post-delete enter returns", g_state, ST_OPT_ERASE);
+    hof_load_mode(0, list, &count);
+    check_i32("post-delete enter saves empty list", count, 0);
 
     if (oldcwd[0]) { if (chdir(oldcwd) != 0) { /* ignore */ } }
 }
@@ -1366,8 +1387,25 @@ static void test_audit_regressions(void)
     check_i32("Hall re-entry recomputes highlight",
               g_hof_highlight_mode == 0 && g_hof_highlight == 0, 1);
 
-    /* Max-multiplier substage 1: ESC returns to input, Space ignored,
-       only Enter commits. */
+    /* Cancelling the confirm opened over the modal also returns from the
+       modal (0x109b2 -> No/Esc -> 0x109cd restore/return). */
+    memset(&g_game, 0, sizeof(g_game));
+    g_state = ST_GAME;
+    game_set_eaten_modal(1, 0);
+    game_key(K_ESC);
+    check_i32("modal escape reopens quit confirm", g_game.quit_confirm, 1);
+    game_key(K_ESC);
+    check_i32("quit confirm escape clears modal too",
+              g_game.quit_confirm == 0 && game_msg_modal_active() == 0, 1);
+    game_set_eaten_modal(1, 0);
+    game_key(K_ESC);
+    game_key(K_RIGHT);
+    game_key(K_ENTER);
+    check_i32("quit confirm No clears modal too",
+              g_game.quit_confirm == 0 && game_msg_modal_active() == 0, 1);
+
+    /* Max-multiplier substage 1: ESC returns to input; Enter or Space
+       commits (0x1543c waits on DS:0x864). */
     cfg_set_defaults();
     ui_enter_option_content();
     ui_enter_option_content(); /* reset working state */
@@ -1381,14 +1419,19 @@ static void test_audit_regressions(void)
     ui_key(K_ENTER);
     check_i32("maxmult enters confirm substage", g_content_substage, 1);
     check_i32("maxmult not committed before confirm", cfg_get_word(0x48), old_max);
-    ui_key(K_SPACE);
-    check_i32("maxmult space does not accept", g_content_dialog, 2);
     ui_key(K_ESC);
     check_i32("maxmult substage1 escape back to input",
               g_content_substage == 0 && g_content_dialog == 2, 1);
     ui_key(K_ESC);
     check_i32("maxmult substage0 escape closes", g_content_dialog, 0);
     check_i32("maxmult cancel preserves value", cfg_get_word(0x48), old_max);
+    /* Re-enter and commit with Space. */
+    ui_key(K_SPACE);
+    ui_key('2'); ui_key('0'); ui_key(K_ENTER);
+    check_i32("maxmult reentered confirm substage", g_content_substage, 1);
+    ui_key(K_SPACE);
+    check_i32("maxmult space accepts confirm",
+              g_content_dialog == 0 && cfg_get_word(0x48) == 20, 1);
 
     /* Range input digit cap follows allowable upper-limit width (20 -> 2). */
     ui_enter_option_content();
@@ -1530,6 +1573,72 @@ static void test_audit_regressions(void)
     check_i32("hall alt exit waits", g_state, ST_HALL);
     ui_update(0.6);
     check_i32("hall alt exit reaches menu", g_state, ST_MENU);
+
+    /* DS:0x864 wait prompts convert left mouse release to Space. */
+    cfg_set_defaults();
+    ui_init();
+    ui_enter_info(0, 6, ST_MENU);
+    ui_mouse_click(100, 100);
+    check_i32("info mouse click advances page", g_info_page, 1);
+    g_hall_return = ST_MENU;
+    ui_enter_hall(0, 7);
+    ui_mouse_click(100, 100);
+    check_i32("Hall mouse click dismisses footer wait", g_state, ST_MENU);
+
+    t_joy_present = 1;
+    t_joy_x = 512; t_joy_y = 512;
+    ui_enter_option_calibrate();
+    t_joy_x = 500; t_joy_y = 520;
+    ui_mouse_click(100, 100);
+    check_i32("calibration mouse click captures center", g_cal_center_x, 500);
+    check_i32("calibration mouse click advances step", g_cal_step, 1);
+    g_state = ST_MENU;
+
+    /* Post-deletion empty mode wait (DS:0x801) ignores left click/Space. */
+    g_state = ST_OPT_ERASE_MODE;
+    g_erase_entry_count = 0;
+    g_erase_empty_after_delete = 1;
+    ui_mouse_click(100, 100);
+    check_i32("post-delete empty erase left mouse ignored",
+              g_state, ST_OPT_ERASE_MODE);
+    ui_key(K_SPACE);
+    check_i32("post-delete empty erase Space ignored",
+              g_state, ST_OPT_ERASE_MODE);
+    ui_key(K_ESC);
+    check_i32("post-delete empty erase Esc returns", g_state, ST_OPT_ERASE);
+    /* Initial empty mode wait (DS:0x864) accepts left click/Space. */
+    g_state = ST_OPT_ERASE_MODE;
+    g_erase_entry_count = 0;
+    g_erase_empty_after_delete = 0;
+    ui_mouse_click(100, 100);
+    check_i32("initial empty erase left click returns",
+              g_state, ST_OPT_ERASE);
+
+    /* Password rejection modal waits on DS:0x864 (left click = Space). */
+    ui_enter_option_password_prompt();
+    g_pw_rejected = 1;
+    ui_mouse_click(100, 100);
+    check_i32("password rejected mouse dismisses", g_pw_rejected, 0);
+
+    /* Content help waits on DS:0x864 (left click = Space). */
+    cfg_set_defaults();
+    ui_enter_option_content();
+    g_content_dialog = 4;
+    g_content_substage = 0;
+    ui_mouse_click(100, 100);
+    check_i32("content help mouse advances page", g_content_substage, 1);
+    ui_mouse_click(100, 100);
+    check_i32("content help mouse closes", g_content_dialog, 0);
+
+    /* Max-multiplier confirm accepts Space/left click and Esc cancels. */
+    cfg_set_defaults();
+    ui_enter_option_content();
+    g_content_row = 0; g_content_col = 3;
+    ui_key(K_SPACE);
+    ui_key('2'); ui_key('0'); ui_key(K_ENTER);
+    ui_mouse_click(100, 100);
+    check_i32("maxmult mouse click confirms value",
+              g_content_dialog == 0 && cfg_get_word(0x48) == 20, 1);
 
     /* Font5 range filter skips bytes outside 0x20..0x7a. */
     check_i32("font5 width skips tab", gfx_text_width("\tA", 5),

@@ -40,15 +40,18 @@ when a caller-level path already handled them).
   single enabled mode, and initializes/updates the remembered mode.
 * Set Content Enter with exactly one normal game clears Challenge; sequence
   values persist as 1=in-order / 0=random and difficulty presets convert the
-  working 1/2 representation correctly.
+  working 1/2 representation correctly. Max-multiplier confirm accepts Space
+  as well as Enter, and all DS:0x864 content prompts accept left-click Space.
 * Operations dialog supports Left/Right/Home/End/digit list navigation.
 * Joystick polling requires runtime bits 0 and 1 and honors repeat-suppress
   bits `0x0C`; config load sets `0x17FE` ready when activating calibration.
 * Calibration uses the original three-sample `0x13244` probe with provisional
   `sum +/- sum/4` thresholds; Escape executes the current capture step before
   exiting (skipping only the final config save).
-* Mouse clicks no longer advance wait-key-only Hall/Info/Calibration prompts;
-  empty per-mode Hall erase waits accept the mouse click and ignore Space.
+* Wait prompts use the original DS:0x864 key list (Esc/Enter/Space) and
+  left-click coercion to Space for Info/Hall/calibration/modals; post-delete
+  empty Hall erase waits use DS:0x801 (Esc/Enter/right-release, ignoring
+  Space/left-click), while initial-empty waits use DS:0x864.
 * Non-qualifying game end clears displayed name/score so the Hall cannot
   highlight a stale entry.
 * Config load error path reports the original messages and exits for custom
