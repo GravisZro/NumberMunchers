@@ -76,23 +76,31 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v7
-      - name: Download SDL2 Visual C++ development libraries
+      - name: Build static SDL2 with MSVC
         run: |
           Invoke-WebRequest -Uri `
-            https://github.com/libsdl-org/SDL/releases/download/release-2.30.9/SDL2-devel-2.30.9-VC.zip `
-            -OutFile SDL2-VC.zip
-          Expand-Archive -Path SDL2-VC.zip -DestinationPath .
+            https://github.com/libsdl-org/SDL/releases/download/release-2.30.9/SDL2-2.30.9.zip `
+            -OutFile SDL2-src.zip
+          Expand-Archive -Path SDL2-src.zip -DestinationPath .
+          cmake -S SDL2-2.30.9 -B sdl-build-win32 -A Win32 `
+            -DSDL_SHARED=OFF `
+            -DSDL_STATIC=ON `
+            -DSDL_TEST=OFF `
+            -DSDL_TESTS=OFF `
+            -DSDL_FORCE_STATIC_VCRT=ON `
+            -DCMAKE_INSTALL_PREFIX="$PWD/sdl-install-win32"
+          cmake --build sdl-build-win32 --config Release
+          cmake --install sdl-build-win32 --config Release
       - name: Configure and build with MSVC
         run: |
           cmake -S . -B build-win32 -A Win32 `
-            -DSDL2_DIR="$PWD/SDL2-2.30.9/cmake" `
+            -DSDL2_DIR="$PWD/sdl-install-win32/cmake" `
             -DNM_BUILD_TESTS=OFF
           cmake --build build-win32 --config Release
       - name: Package zip
         run: |
           Copy-Item build-win32/Release/nmunchers.exe nmunchers.exe
-          Copy-Item SDL2-2.30.9/lib/x86/SDL2.dll SDL2.dll
-          Compress-Archive -Path nmunchers.exe, SDL2.dll, README.md, LICENSE `
+          Compress-Archive -Path nmunchers.exe, README.md, LICENSE `
             -DestinationPath number-munchers-win32.zip -Force
       - uses: actions/upload-artifact@v7
         with:
@@ -108,23 +116,31 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v7
-      - name: Download SDL2 Visual C++ development libraries
+      - name: Build static SDL2 with MSVC
         run: |
           Invoke-WebRequest -Uri `
-            https://github.com/libsdl-org/SDL/releases/download/release-2.30.9/SDL2-devel-2.30.9-VC.zip `
-            -OutFile SDL2-VC.zip
-          Expand-Archive -Path SDL2-VC.zip -DestinationPath .
+            https://github.com/libsdl-org/SDL/releases/download/release-2.30.9/SDL2-2.30.9.zip `
+            -OutFile SDL2-src.zip
+          Expand-Archive -Path SDL2-src.zip -DestinationPath .
+          cmake -S SDL2-2.30.9 -B sdl-build-win64 -A x64 `
+            -DSDL_SHARED=OFF `
+            -DSDL_STATIC=ON `
+            -DSDL_TEST=OFF `
+            -DSDL_TESTS=OFF `
+            -DSDL_FORCE_STATIC_VCRT=ON `
+            -DCMAKE_INSTALL_PREFIX="$PWD/sdl-install-win64"
+          cmake --build sdl-build-win64 --config Release
+          cmake --install sdl-build-win64 --config Release
       - name: Configure and build with MSVC
         run: |
           cmake -S . -B build-win64 -A x64 `
-            -DSDL2_DIR="$PWD/SDL2-2.30.9/cmake" `
+            -DSDL2_DIR="$PWD/sdl-install-win64/cmake" `
             -DNM_BUILD_TESTS=OFF
           cmake --build build-win64 --config Release
       - name: Package zip
         run: |
           Copy-Item build-win64/Release/nmunchers.exe nmunchers.exe
-          Copy-Item SDL2-2.30.9/lib/x64/SDL2.dll SDL2.dll
-          Compress-Archive -Path nmunchers.exe, SDL2.dll, README.md, LICENSE `
+          Compress-Archive -Path nmunchers.exe, README.md, LICENSE `
             -DestinationPath number-munchers-win64.zip -Force
       - uses: actions/upload-artifact@v7
         with:
