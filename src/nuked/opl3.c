@@ -96,6 +96,16 @@
 #include <string.h>
 #include "opl3.h"
 
+#if defined(_MSC_VER) && !defined(__cplusplus)
+#ifndef inline
+#define inline __inline
+#endif
+#endif
+
+#ifndef UINT64_C
+#define UINT64_C(x) x##ULL
+#endif
+
 #if OPL_WF_TABLE_RUNTIME
 
 /* Base logsin quarter-wave table from upstream Nuked-OPL3. logsin_wf is

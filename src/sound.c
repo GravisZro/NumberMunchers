@@ -1,6 +1,6 @@
 #include "sound.h"
 #include "assets.h"
-#include <SDL2/SDL.h>
+#include <SDL.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>

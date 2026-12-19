@@ -69,33 +69,38 @@ jobs:
           if-no-files-found: error
 
   win32:
-    name: Windows x86 executable
-    runs-on: ubuntu-latest
+    name: Windows x86 executable (MSVC)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - uses: actions/checkout@v7
-      - name: Install MinGW-w64 and packaging tools
+      - name: Set up MSVC x86 toolchain
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x86
+      - name: Download SDL2 Visual C++ development libraries
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential cmake zip \
-            gcc-mingw-w64-i686 g++-mingw-w64-i686 binutils-mingw-w64-i686
-      - name: Download SDL2 MinGW development libraries
+          Invoke-WebRequest -Uri `
+            https://github.com/libsdl-org/SDL/releases/download/release-2.30.9/SDL2-devel-2.30.9-VC.zip `
+            -OutFile SDL2-VC.zip
+          Expand-Archive -Path SDL2-VC.zip -DestinationPath .
+      - name: Configure and build with MSVC
         run: |
-          curl -fsSL -o SDL2-mingw.tar.gz \
-            https://github.com/libsdl-org/SDL/releases/download/release-2.30.9/SDL2-devel-2.30.9-mingw.tar.gz
-          tar xzf SDL2-mingw.tar.gz
-      - name: Configure and build
-        run: |
-          cmake -S . -B build-win32 \
-            -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-i686.cmake \
-            -DSDL2_DIR="$PWD/SDL2-2.30.9/i686-w64-mingw32/lib/cmake/SDL2" \
-            -DCMAKE_BUILD_TYPE=Release \
+          cmake -S . -B build-win32 -G Ninja `
+            -DCMAKE_C_COMPILER=cl `
+            -DCMAKE_CXX_COMPILER=cl `
+            -DSDL2_DIR="$PWD/SDL2-2.30.9/cmake" `
+            -DCMAKE_BUILD_TYPE=Release `
             -DNM_BUILD_TESTS=OFF
-          cmake --build build-win32 -j"$(nproc)"
+          cmake --build build-win32
       - name: Package zip
         run: |
-          cp build-win32/nmunchers.exe nmunchers.exe
-          zip -j number-munchers-win32.zip nmunchers.exe README.md LICENSE
+          Copy-Item build-win32/nmunchers.exe nmunchers.exe
+          Copy-Item SDL2-2.30.9/lib/x86/SDL2.dll SDL2.dll
+          Compress-Archive -Path nmunchers.exe, SDL2.dll, README.md, LICENSE `
+            -DestinationPath number-munchers-win32.zip -Force
       - uses: actions/upload-artifact@v7
         with:
           name: windows-win32
@@ -103,33 +108,38 @@ jobs:
           if-no-files-found: error
 
   win64:
-    name: Windows x86_64 executable
-    runs-on: ubuntu-latest
+    name: Windows x86_64 executable (MSVC)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - uses: actions/checkout@v7
-      - name: Install MinGW-w64 and packaging tools
+      - name: Set up MSVC x64 toolchain
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Download SDL2 Visual C++ development libraries
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential cmake zip \
-            gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 binutils-mingw-w64-x86-64
-      - name: Download SDL2 MinGW development libraries
+          Invoke-WebRequest -Uri `
+            https://github.com/libsdl-org/SDL/releases/download/release-2.30.9/SDL2-devel-2.30.9-VC.zip `
+            -OutFile SDL2-VC.zip
+          Expand-Archive -Path SDL2-VC.zip -DestinationPath .
+      - name: Configure and build with MSVC
         run: |
-          curl -fsSL -o SDL2-mingw.tar.gz \
-            https://github.com/libsdl-org/SDL/releases/download/release-2.30.9/SDL2-devel-2.30.9-mingw.tar.gz
-          tar xzf SDL2-mingw.tar.gz
-      - name: Configure and build
-        run: |
-          cmake -S . -B build-win64 \
-            -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.cmake \
-            -DSDL2_DIR="$PWD/SDL2-2.30.9/x86_64-w64-mingw32/lib/cmake/SDL2" \
-            -DCMAKE_BUILD_TYPE=Release \
+          cmake -S . -B build-win64 -G Ninja `
+            -DCMAKE_C_COMPILER=cl `
+            -DCMAKE_CXX_COMPILER=cl `
+            -DSDL2_DIR="$PWD/SDL2-2.30.9/cmake" `
+            -DCMAKE_BUILD_TYPE=Release `
             -DNM_BUILD_TESTS=OFF
-          cmake --build build-win64 -j"$(nproc)"
+          cmake --build build-win64
       - name: Package zip
         run: |
-          cp build-win64/nmunchers.exe nmunchers.exe
-          zip -j number-munchers-win64.zip nmunchers.exe README.md LICENSE
+          Copy-Item build-win64/nmunchers.exe nmunchers.exe
+          Copy-Item SDL2-2.30.9/lib/x64/SDL2.dll SDL2.dll
+          Compress-Archive -Path nmunchers.exe, SDL2.dll, README.md, LICENSE `
+            -DestinationPath number-munchers-win64.zip -Force
       - uses: actions/upload-artifact@v7
         with:
           name: windows-win64
