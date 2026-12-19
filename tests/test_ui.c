@@ -1670,6 +1670,148 @@ static void test_config_load_errors(void)
     cfg_set_path("nm.cfg");
 }
 
+static void test_text_entry_escape_audit(void)
+{
+    char oldcwd[512];
+    if (!getcwd(oldcwd, sizeof(oldcwd))) oldcwd[0] = 0;
+    if (chdir("/tmp/opencode") != 0) { /* ignore */ }
+    snprintf(t_case, sizeof(t_case), "text_entry_escape");
+
+    /* Password editor password field: Esc cancels to Options item 4 without
+       committing either field. */
+    cfg_set_defaults();
+    ui_init();
+    cfg_set_byte(0x153, 0);
+    cfg_set_byte(0x53, 0);
+    ui_enter_option_password();
+    ui_text_input("draft");
+    ui_key(K_ESC);
+    check_i32("password field Esc returns options", g_state, ST_OPTIONS);
+    check_i32("password field Esc keeps item4", g_opt_sel, 4);
+    check_i32("password field Esc does not save password",
+              cfg_get_byte(0x153) == 0, 1);
+    check_i32("password field Esc restores old draft",
+              g_pw_draft[0] == 0 && g_pw_editing_hint == 0, 1);
+
+    /* Password gate field: Esc cancels back to main menu. */
+    cfg_set_defaults();
+    cfg_set_byte(0x153, 'x');
+    g_cfg[0x154] = 0;
+    ui_init();
+    ui_enter_menu();
+    g_menu_sel = 4;
+    ui_key(K_ENTER);
+    check_i32("password gate open", g_state, ST_OPT_PASSWORD_PROMPT);
+    ui_text_input("abc");
+    ui_key(K_ESC);
+    check_i32("password gate Esc returns menu", g_state, ST_MENU);
+    check_i32("password gate Esc preserves menu selection", g_menu_sel, 4);
+    check_i32("password gate Esc discards typed attempt",
+              g_pw_attempt[0] == 0, 1);
+
+    /* Password rejection modal: Esc dismisses modal, stays in prompt. */
+    ui_enter_option_password_prompt();
+    ui_text_input("wrong");
+    ui_key(K_ENTER);
+    check_i32("password rejection shown", g_pw_rejected, 1);
+    ui_key(K_ESC);
+    check_i32("password rejection Esc dismisses only modal",
+              g_pw_rejected == 0 && g_state == ST_OPT_PASSWORD_PROMPT, 1);
+
+    /* Name entry field has flag 0x80: typed text is local until Enter, so
+       Esc after typing discards it and inserts "The Unknown Muncher". */
+    cfg_set_defaults();
+    hof_clear_all();
+    g_game.selected_mode = 0;
+    g_game.score = 100;
+    g_state = ST_GAME;
+    game_finish_to_ui();
+    check_i32("name entry opens for Escape test", g_state, ST_NAME_ENTRY);
+    ui_text_input("Typer");
+    ui_key(K_ESC);
+    check_i32("name entry Esc commits to Hall", g_state, ST_HALL);
+    HofEntry hlist[HOF_MAX];
+    int hcount = 0;
+    hof_load_mode(0, hlist, &hcount);
+    check_i32("name entry Esc discards typed name",
+              hcount == 1 &&
+              strcmp(hlist[0].name, "The Unknown Muncher") == 0, 1);
+    g_hall_return = ST_MENU;
+    ui_key(K_SPACE);
+
+    /* Content range lower input: Esc cancels dialog, restores range. */
+    cfg_set_defaults();
+    ui_init();
+    ui_enter_option_content();
+    int old_lo = cfg_get_word(0x34), old_hi = cfg_get_word(0x3e);
+    g_content_row = 0; g_content_col = 1;
+    ui_key(K_SPACE);
+    ui_key('1'); ui_key('0');
+    ui_key(K_ESC);
+    check_i32("range lower Esc closes dialog", g_content_dialog, 0);
+    check_i32("range lower Esc clears input", g_content_input[0] == 0, 1);
+    check_i32("range lower Esc preserves range",
+              cfg_get_word(0x34) == old_lo && cfg_get_word(0x3e) == old_hi, 1);
+
+    /* Content range upper input: Esc after valid lower cancels whole edit. */
+    ui_key(K_SPACE);
+    ui_key('1'); ui_key('0'); ui_key(K_ENTER);
+    check_i32("range lower accepted waits for upper", g_content_substage, 1);
+    ui_key('1'); ui_key('2');
+    ui_key(K_ESC);
+    check_i32("range upper Esc closes dialog", g_content_dialog, 0);
+    check_i32("range upper Esc clears input", g_content_input[0] == 0, 1);
+    check_i32("range upper Esc does not commit lower",
+              cfg_get_word(0x34) == old_lo && cfg_get_word(0x3e) == old_hi, 1);
+
+    /* Range validation-error modal: Esc dismisses error but keeps the
+       range dialog at the same input stage (does not cancel the dialog). */
+    ui_key(K_SPACE);
+    ui_key('9'); ui_key('9'); ui_key(K_ENTER);
+    check_i32("range invalid triggers error", g_content_error, 1);
+    ui_key(K_ESC);
+    check_i32("range error Esc dismisses modal",
+              g_content_error == 0 && g_content_dialog == 1 &&
+              g_content_substage == 0, 1);
+    ui_key(K_ESC);
+    check_i32("range second Esc cancels dialog", g_content_dialog, 0);
+
+    /* Max multiplier input field: Esc cancels in input stage, and Esc in
+       confirmation stage returns to input rather than closing. */
+    cfg_set_defaults();
+    ui_enter_option_content();
+    g_content_row = 0; g_content_col = 3;
+    ui_key(K_SPACE);
+    int old_max = cfg_get_word(0x48);
+    ui_key('2'); ui_key('0');
+    ui_key(K_ESC);
+    check_i32("maxmult input Esc closes dialog", g_content_dialog, 0);
+    check_i32("maxmult input Esc clears input", g_content_input[0] == 0, 1);
+    check_i32("maxmult input Esc preserves value",
+              cfg_get_word(0x48) == old_max, 1);
+    ui_key(K_SPACE);
+    ui_key('2'); ui_key('0'); ui_key(K_ENTER);
+    check_i32("maxmult confirm substage", g_content_substage, 1);
+    ui_key(K_ESC);
+    check_i32("maxmult confirm Esc returns input",
+              g_content_dialog == 2 && g_content_substage == 0, 1);
+    check_i32("maxmult confirm Esc preserves value",
+              cfg_get_word(0x48) == old_max, 1);
+    ui_key(K_ESC);
+    check_i32("maxmult input second Esc closes", g_content_dialog, 0);
+
+    /* F1 help: Esc closes immediately from either page. */
+    ui_enter_option_content();
+    g_content_row = 0; g_content_col = 0;
+    ui_key(K_F1);
+    check_i32("content help opens", g_content_dialog == 4 &&
+              g_content_substage == 0, 1);
+    ui_key(K_ESC);
+    check_i32("content help Esc closes", g_content_dialog, 0);
+
+    if (oldcwd[0]) { if (chdir(oldcwd) != 0) { /* ignore */ } }
+}
+
 int main(void)
 {
     test_joystick_mapping();
@@ -1685,6 +1827,7 @@ int main(void)
     test_save_error_dialog_overlay();
     test_audit_regressions();
     test_config_load_errors();
+    test_text_entry_escape_audit();
     test_joystick_orig_oracle();
     if (g_failures) {
         fprintf(stderr, "%d/%d checks failed\n", g_failures, g_checks);

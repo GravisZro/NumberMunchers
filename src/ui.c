@@ -1669,9 +1669,11 @@ static void update_content_from_keys(int key) {
         int alo = nm_content_allow_lo[r];
         int ahi = nm_content_allow_hi[r];
         if (key == K_ESC) {
-            /* Both values are committed only after both inputs validate. */
+            /* Both values are committed only after both inputs validate;
+               Esc discards typed text and cancels back to the table. */
             cfg_set_word(0x34 + r * 2, g_content_range_lo_old);
             cfg_set_word(0x3e + r * 2, g_content_range_hi_old);
+            g_content_input[0] = 0;
             g_content_dialog = 0;
             g_content_error = 0;
             return;
@@ -1729,6 +1731,7 @@ static void update_content_from_keys(int key) {
         }
         if (key == K_ESC) {
             cfg_set_word(0x48, g_content_old_val);
+            g_content_input[0] = 0;
             g_content_dialog = 0;
             return;
         }
@@ -2162,13 +2165,17 @@ void ui_key(int key) {
         char *field = g_pw_editing_hint ? g_pw_hint_draft : g_pw_draft;
         int maxlen = g_pw_editing_hint ? 50 : 10;
         if (key == K_ESC) {
+            /* Both fields use flag 0x80 text widgets (0xFB/0xE20); Escape
+               leaves the destination buffers untouched and the editor
+               restores the old working strings (0xEBF7). */
+            strcpy(g_pw_draft, g_pw_old);
+            strcpy(g_pw_hint_draft, g_pw_old_hint);
             if (g_pw_editing_hint) {
-                /* Hint cancel restores both strings but still rewrites the
-                   unchanged configuration (original 0xEBF7/0xEFE2 flow). */
-                strcpy(g_pw_draft, g_pw_old);
-                strcpy(g_pw_hint_draft, g_pw_old_hint);
+                /* Hint cancel still rewrites the unchanged configuration
+                   (original 0xEBF7/0xEFE2 flow). */
                 ui_save_cfg();
             }
+            g_pw_editing_hint = 0;
             ui_enter_options_keep();
             g_opt_sel = 4;
         } else if (key == K_BACKSPACE || key == K_LEFT) {
@@ -2208,6 +2215,7 @@ void ui_key(int key) {
             break;
         }
         if (key == K_ESC) {
+            g_pw_attempt[0] = 0;
             ui_enter_menu_keep();
         } else if (key == K_BACKSPACE || key == K_LEFT) {
             size_t n = strlen(g_pw_attempt);
@@ -2276,8 +2284,14 @@ void ui_key(int key) {
             g_name_len = 0;
             g_name_input[0] = 0;
         } else if (key == K_ENTER || key == K_ESC) {
-            /* 0xc62e always inserts the entry (empty/Esc input falls back to
-               "The Unknown Muncher" rather than skipping the Hall). */
+            /* The text field descriptor has flag 0x80: edits live in the
+               widget's local buffer and are copied back only on Enter
+               (0x1419B).  Escape returns without copying, so any typed text
+               is discarded and 0xC62E inserts "The Unknown Muncher". */
+            if (key == K_ESC) {
+                g_name_len = 0;
+                g_name_input[0] = 0;
+            }
             name_entry_commit();
         }
         break;
